@@ -1664,14 +1664,23 @@
 .ov-skill-w .ov-skill-key { color: #7ee0a8; }
 .ov-skill-e .ov-skill-key { color: #e9b86a; }
 .ov-skill-r .ov-skill-key { color: #f08a9b; }
-.ov-skill.is-past { opacity: .4; }
+.ov-plan-prio { margin-left: 8px; letter-spacing: .04em; color: var(--accent-gold-text); text-transform: none; }
+.ov-plan-skill {
+  width: 18px; height: 18px; flex: none; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 800; background: var(--surface-3);
+}
+.ov-plan-skill.ov-skill-q { color: #6fb6ff; }
+.ov-plan-skill.ov-skill-w { color: #7ee0a8; }
+.ov-plan-skill.ov-skill-e { color: #e9b86a; }
+.ov-plan-skill.ov-skill-r { color: #f08a9b; }
+.ov-plan-row-now .ov-plan-skill { box-shadow: inset 0 0 0 1px var(--accent-gold); }
 .ov-skill.is-now { background: rgba(200,155,60,.22); border-color: var(--accent-gold); }
 .ov-skill.is-now .ov-skill-lvl { color: var(--accent-gold-text); }
-.ov-note { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; }
+.ov-note { display: flex; flex-direction: column; gap: 3px; padding: 8px 12px; }
 .ov-note .ov-plan-header { align-items: center; justify-content: flex-start; gap: 6px; }
 .ov-note-text {
   margin: 0; font-size: 12px; font-weight: 600; line-height: 1.35; color: var(--text-primary);
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 
 /* ==== Overlay: level plan ==== */

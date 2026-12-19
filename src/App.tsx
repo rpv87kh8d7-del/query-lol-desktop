@@ -6446,6 +6446,26 @@ function OverlayApp() {
     }
   }, [state]);
 
+  // Fit the overlay window to its content, so nothing is cut off at the
+  // bottom whatever cards are showing.
+  const ovRootRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = ovRootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let last = 0;
+    const fit = () => {
+      // + room for the cards' drop shadow below the last card
+      const h = Math.ceil(el.getBoundingClientRect().height) + 28;
+      if (Math.abs(h - last) < 2) return;
+      last = h;
+      invoke("fit_overlay", { height: h }).catch(() => {});
+    };
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    fit();
+    return () => ro.disconnect();
+  }, [!!state?.live_game]);
+
   // Matchup notes are written in the main window (champ select); reload them
   // each time a game starts so a note saved just before loading shows up.
   const [ovNotes, setOvNotes] = useState<Record<string, string>>({});
@@ -6455,7 +6475,7 @@ function OverlayApp() {
     invoke<Record<string, string>>("get_matchup_notes").then(setOvNotes).catch(() => {});
   }, [inGame]);
 
-  if (!state || !state.live_game) return <div className="overlay"><span style={{ color: "var(--text-muted)", fontSize: 11 }}>Waiting for game data...</span></div>;
+  if (!state || !state.live_game) return <div className="overlay" ref={ovRootRef}><span style={{ color: "var(--text-muted)", fontSize: 11 }}>Waiting for game data...</span></div>;
   const game = state.live_game;
   const ld = game.live_data;
   const allyKills = game.allies.reduce((s, p) => s + (p.live?.kills ?? 0), 0);
@@ -6636,7 +6656,7 @@ function OverlayApp() {
   })();
 
   return (
-    <div className="overlay">
+    <div className="overlay" ref={ovRootRef}>
       {/* Header: ally kills + game time + gold diff + enemy kills */}
       <div className="ov-card ov-header">
         <span className="ov-score ov-score-ally">{allyKills}<span className="ov-score-label">kills</span></span>
@@ -6778,18 +6798,19 @@ function OverlayApp() {
         </div>
       )}
 
-      {/* Skill order — level by level, current level marked */}
-      {ovSkillLevels.length > 0 && (
+      {/* Skill order — only when there is no level plan (which carries the
+          skill per level itself): one row, current level first */}
+      {!(myPlan && currentEntry) && ovSkillLevels.length >= currentLevel && (
         <div className="ov-card ov-skills">
           <div className="ov-plan-header">
             <span className="ov-plan-header-title">Skills</span>
             {ovSkillPriority.length >= 2 && <span className="ov-skills-prio">{ovSkillPriority.join(" > ")}</span>}
           </div>
           <div className="ov-skills-row">
-            {ovSkillLevels.map((k, i) => {
-              const lvl = i + 1;
+            {ovSkillLevels.slice(currentLevel - 1, currentLevel - 1 + 9).map((k, i) => {
+              const lvl = currentLevel + i;
               return (
-                <span key={lvl} className={`ov-skill ov-skill-${k.toLowerCase()} ${lvl === currentLevel ? "is-now" : ""} ${lvl < currentLevel ? "is-past" : ""}`}>
+                <span key={lvl} className={`ov-skill ov-skill-${k.toLowerCase()} ${lvl === currentLevel ? "is-now" : ""}`}>
                   <span className="ov-skill-lvl">{lvl}</span>
                   <span className="ov-skill-key">{k}</span>
                 </span>
@@ -6814,7 +6835,10 @@ function OverlayApp() {
       {myPlan && currentEntry && (
         <div className="ov-card ov-plan">
           <div className="ov-plan-header">
-            <span className="ov-plan-header-title">Level plan</span>
+            <span className="ov-plan-header-title">
+              Level plan
+              {ovSkillPriority.length >= 2 && <span className="ov-plan-prio">{ovSkillPriority.join(" > ")}</span>}
+            </span>
             {nextSpike && (
               <span className={`ov-plan-next ${nextSpike.isSpike ? "ov-plan-next-you" : "ov-plan-next-enemy"}`}>
                 {nextSpike.isSpike ? "Your" : "Enemy"} spike at {nextSpike.level}
@@ -6829,6 +6853,9 @@ function OverlayApp() {
                 className={`ov-plan-row ov-plan-cat-${entry.category} ${isNow ? "ov-plan-row-now" : ""} ${entry.isSpike ? "ov-plan-row-spike" : ""} ${entry.isEnemySpike ? "ov-plan-row-espike" : ""}`}
               >
                 <span className="ov-plan-lvl">{entry.level}</span>
+                {ovSkillLevels[entry.level - 1] && (
+                  <span className={`ov-plan-skill ov-skill-${ovSkillLevels[entry.level - 1].toLowerCase()}`}>{ovSkillLevels[entry.level - 1]}</span>
+                )}
                 <span className="ov-plan-action">{entry.action}</span>
                 {(entry.isSpike || entry.isEnemySpike) && <span className="ov-plan-bolt" aria-hidden="true" />}
                 <span className={`ov-plan-adv ${entry.advantage >= 0.5 ? "is-up" : entry.advantage <= -0.5 ? "is-down" : ""}`}>

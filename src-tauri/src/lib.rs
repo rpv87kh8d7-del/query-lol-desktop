@@ -543,7 +543,7 @@ async fn refresh_matchup(
         != Some((&build.starter_items, &build.boots, &build.core_items));
     if runes_changed {
         if let Some(ref runes) = build.runes {
-            let name = rune_page_name(creds, adjusted_vs).await;
+            let name = rune_page_name(creds, Some(base.champion_id), adjusted_vs).await;
             if let Err(e) = lcu::apply_runes(creds, runes, &name).await {
                 log::warn!("Failed to apply matchup runes: {}", e);
             }
@@ -558,16 +558,18 @@ async fn refresh_matchup(
     }
 }
 
-/// "QueryLoL vs {opponent}" when the runes were adjusted to a lane opponent,
-/// else the default name.
-async fn rune_page_name(creds: &models::LcuCredentials, adjusted_vs: Option<i64>) -> String {
-    match adjusted_vs {
-        Some(id) => match lcu::champion_name(creds, id).await {
-            Some(name) => lcu::matchup_rune_page_name(&name),
-            None => lcu::RUNE_PAGE_NAME.to_string(),
-        },
-        None => lcu::RUNE_PAGE_NAME.to_string(),
-    }
+/// "QL: Ahri", or "QL: Ahri vs Sylas" when the runes were adjusted to the
+/// lane opponent. Names come from the client's game data.
+async fn rune_page_name(creds: &models::LcuCredentials, champion_id: Option<i64>, adjusted_vs: Option<i64>) -> String {
+    let champion = match champion_id {
+        Some(id) => lcu::champion_name(creds, id).await,
+        None => None,
+    };
+    let opponent = match adjusted_vs {
+        Some(id) => lcu::champion_name(creds, id).await,
+        None => None,
+    };
+    lcu::rune_page_title(champion.as_deref(), opponent.as_deref())
 }
 
 async fn poll_loop(
@@ -841,7 +843,8 @@ async fn poll_loop(
 
                         if auto_apply {
                             if let Some(ref runes) = build.runes {
-                                if let Err(e) = lcu::apply_runes(&creds, runes, lcu::RUNE_PAGE_NAME).await {
+                                let name = rune_page_name(&creds, Some(champion_id), None).await;
+                                if let Err(e) = lcu::apply_runes(&creds, runes, &name).await {
                                     log::warn!("Failed to apply runes: {}", e);
                                 }
                             }
@@ -1234,7 +1237,7 @@ async fn apply_build_now(state: tauri::State<'_, SharedState>) -> Result<(), Str
 
     if let Some(ref build) = s.build {
         if let Some(ref runes) = build.runes {
-            let name = rune_page_name(&creds, s.matchup.as_ref().map(|m| m.opponent_id)).await;
+            let name = rune_page_name(&creds, s.champion_id, s.matchup.as_ref().map(|m| m.opponent_id)).await;
             lcu::apply_runes(&creds, runes, &name).await?;
         }
         if let Some([s1, s2]) = build.summoner_spells {
@@ -1291,7 +1294,8 @@ async fn select_build_option(
 
         if let Some(ref runes) = build.runes {
             if category == "runes" {
-                let _ = lcu::apply_runes(&creds, runes, lcu::RUNE_PAGE_NAME).await;
+                let name = rune_page_name(&creds, champion_id, None).await;
+                let _ = lcu::apply_runes(&creds, runes, &name).await;
             }
         }
         if let Some([s1, s2]) = build.summoner_spells {
@@ -1542,6 +1546,36 @@ async fn back_to_lobby(
     Ok(())
 }
 
+/// Overlay width in logical pixels (matches `.overlay` in App.css).
+const OVERLAY_WIDTH: f64 = 340.0;
+
+/// Put the overlay in the chosen corner, using the window's actual size so a
+/// bottom corner keeps the whole overlay on screen.
+fn place_overlay(window: &tauri::WebviewWindow, position: &str) -> Result<(), String> {
+    let monitor = window.current_monitor()
+        .map_err(|e| format!("Failed to get monitor: {}", e))?
+        .ok_or("No monitor found")?;
+    let screen = monitor.size();
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let size = window.outer_size().map_err(|e| format!("Failed to get overlay size: {}", e))?;
+    let ow = size.width as i32;
+    let oh = size.height as i32;
+    let margin = (10.0 * scale) as i32;
+    let sw = screen.width as i32;
+    let sh = screen.height as i32;
+    let (x, y) = match position {
+        "top-left" => (margin, margin),
+        "top-right" => (sw - ow - margin, margin),
+        "bottom-left" => (margin, sh - oh - margin),
+        "bottom-right" => (sw - ow - margin, sh - oh - margin),
+        "center" => (sw / 2 - ow / 2, sh / 2 - oh / 2),
+        _ => (margin, margin),
+    };
+    let origin = monitor.position();
+    window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(origin.x + x, origin.y + y.max(0))))
+        .map_err(|e| format!("Failed to set position: {}", e))
+}
+
 #[tauri::command]
 async fn set_overlay_position(
     position: String,
@@ -1556,26 +1590,34 @@ async fn set_overlay_position(
         return Ok(());
     }
     if let Some(window) = app_handle.get_webview_window("overlay") {
-        let scale = window.scale_factor().unwrap_or(1.0);
-        let monitor = window.current_monitor()
-            .map_err(|e| format!("Failed to get monitor: {}", e))?
-            .ok_or("No monitor found")?;
-        let screen = monitor.size();
-        let ow = (320.0 * scale) as i32 + 20;
-        let oh = (260.0 * scale) as i32 + 20;
-        let margin = (10.0 * scale) as i32;
-        let sw = screen.width as i32;
-        let sh = screen.height as i32;
-        let (x, y) = match position.as_str() {
-            "top-left" => (margin, margin),
-            "top-right" => (sw - ow, margin),
-            "bottom-left" => (margin, sh - oh),
-            "bottom-right" => (sw - ow, sh - oh),
-            "center" => (sw / 2 - ow / 2, sh / 2 - oh / 2),
-            _ => (margin, margin),
-        };
-        window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)))
-            .map_err(|e| format!("Failed to set position: {}", e))?;
+        place_overlay(&window, &position)?;
+    }
+    Ok(())
+}
+
+/// Called by the overlay with the height of its content, so the window fits
+/// it: nothing is cut off at the bottom, and no empty window hangs below.
+#[tauri::command]
+async fn fit_overlay(
+    height: f64,
+    state: tauri::State<'_, SharedState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    let Some(window) = app_handle.get_webview_window("overlay") else { return Ok(()) };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let max_h = window.current_monitor().ok().flatten()
+        .map(|m| m.size().height as f64 / scale - 20.0)
+        .unwrap_or(1040.0);
+    let h = height.clamp(120.0, max_h.max(120.0)).ceil();
+    let current = window.inner_size().map(|s| s.height as f64 / scale).unwrap_or(0.0);
+    if (current - h).abs() < 2.0 {
+        return Ok(());
+    }
+    window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(OVERLAY_WIDTH, h)))
+        .map_err(|e| format!("Failed to resize overlay: {}", e))?;
+    let position = state.lock().await.overlay_position.clone();
+    if position != "off" {
+        place_overlay(&window, &position)?;
     }
     Ok(())
 }
@@ -1670,6 +1712,7 @@ pub fn run() {
             back_to_lobby,
             swap_aram_bench,
             set_overlay_position,
+            fit_overlay,
             set_tts_enabled,
             set_match_found_notify,
             set_flash_key,

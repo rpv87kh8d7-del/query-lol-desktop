@@ -259,14 +259,29 @@ pub async fn get_champ_select_session(creds: &LcuCredentials) -> Result<ChampSel
     Ok(session)
 }
 
-/// Default name of the rune page QueryLoL writes.
-pub const RUNE_PAGE_NAME: &str = "QueryLoL Auto";
-/// The client cuts longer rune page names.
+/// Prefix of the rune pages QueryLoL writes, matching the item sets ("QL: Ahri").
+const RUNE_PAGE_PREFIX: &str = "QL:";
+/// Prefixes earlier versions used ("(QL) Ahri", "QueryLoL Auto", "QueryLoL vs …").
+const LEGACY_RUNE_PAGE_PREFIXES: &[&str] = &["(QL)", "QueryLoL"];
+/// Kept short: long rune page names are cut in the client.
 const RUNE_PAGE_NAME_MAX: usize = 25;
 
-/// "QueryLoL vs Sylas", for a page adjusted to the lane opponent.
-pub fn matchup_rune_page_name(opponent: &str) -> String {
-    format!("QueryLoL vs {}", opponent).chars().take(RUNE_PAGE_NAME_MAX).collect()
+/// "QL: Ahri", or "QL: Ahri vs Sylas" when the runes were adjusted to the
+/// lane opponent; "QL: Auto" when no name is known.
+pub fn rune_page_title(champion: Option<&str>, opponent: Option<&str>) -> String {
+    let champion = champion.map(str::trim).filter(|n| !n.is_empty());
+    let opponent = opponent.map(str::trim).filter(|n| !n.is_empty());
+    let title = match (champion, opponent) {
+        (Some(c), Some(o)) => format!("{} {} vs {}", RUNE_PAGE_PREFIX, c, o),
+        (Some(c), None) => format!("{} {}", RUNE_PAGE_PREFIX, c),
+        (None, Some(o)) => format!("{} vs {}", RUNE_PAGE_PREFIX, o),
+        (None, None) => format!("{} Auto", RUNE_PAGE_PREFIX),
+    };
+    title.chars().take(RUNE_PAGE_NAME_MAX).collect()
+}
+
+fn is_our_rune_page(name: &str) -> bool {
+    name.starts_with(RUNE_PAGE_PREFIX) || LEGACY_RUNE_PAGE_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
 /// A champion's display name from the client's own game data.
@@ -290,7 +305,7 @@ pub fn rune_page_to_delete(pages: &[LcuRunePage], owned_slots: Option<usize>) ->
     let editable: Vec<&LcuRunePage> = pages.iter()
         .filter(|p| p.id.unwrap_or(0) > 0 && p.is_deletable)
         .collect();
-    if let Some(ours) = editable.iter().find(|p| p.name.starts_with("QueryLoL")) {
+    if let Some(ours) = editable.iter().find(|p| is_our_rune_page(&p.name)) {
         return ours.id;
     }
     if let Some(slots) = owned_slots {
@@ -383,18 +398,33 @@ pub async fn apply_summoner_spells(creds: &LcuCredentials, spell1: i64, spell2: 
     }
 }
 
-/// Title prefix of every item set QueryLoL writes. Sets with this prefix are
-/// ours to replace; anything else on the account is the player's and is kept.
-const ITEM_SET_PREFIX: &str = "Item set (QL)";
-/// Prefix of the titles earlier versions wrote ("QueryLoL Recommended",
-/// "QueryLoL · Q > E > W"): also ours, so they are replaced too.
-const LEGACY_ITEM_SET_PREFIX: &str = "QueryLoL";
+/// Start of the uid QueryLoL gives its item sets ("QueryLoL" in hex). The
+/// title carries no prefix, so this is how our sets are told from the
+/// player's own: only sets QueryLoL wrote are ever replaced.
+const ITEM_SET_UID_PREFIX: &str = "51756572-794c-6f4c-";
+/// Label of our boots block: a second marker, in case the client ever
+/// assigns its own uid to a set we wrote.
+const BOOTS_BLOCK_LABEL: &str = "Boots (first = most played)";
+/// Title prefixes of earlier versions ("Item set (QL): …", "QueryLoL …"),
+/// so sets they wrote are recognised and replaced too.
+const LEGACY_ITEM_SET_PREFIXES: &[&str] = &["Item set (QL)", "QueryLoL"];
 /// Title used by the original app, which wrote one set and wiped the rest.
 const LEGACY_ITEM_SET_TITLE: &str = "QueryLoL Recommended";
+/// Short prefix on every title, e.g. "QL: Ahri · Q > E > W · Q-E-W".
+const ITEM_SET_TITLE_PREFIX: &str = "QL:";
+/// Title when neither the champion nor the skill order is known.
+const FALLBACK_ITEM_SET_TITLE: &str = "QL: Recommended build";
 
 /// True for a set QueryLoL wrote, in this version or an earlier one.
-fn is_our_item_set(title: &str) -> bool {
-    title.starts_with(ITEM_SET_PREFIX) || title.starts_with(LEGACY_ITEM_SET_PREFIX)
+fn is_our_item_set(set: &serde_json::Value) -> bool {
+    let uid = set.get("uid").and_then(|u| u.as_str()).unwrap_or("");
+    let title = set.get("title").and_then(|t| t.as_str()).unwrap_or("");
+    let marked_block = set.get("blocks").and_then(|b| b.as_array()).map_or(false, |blocks| {
+        blocks.iter().any(|b| b.get("type").and_then(|t| t.as_str()) == Some(BOOTS_BLOCK_LABEL))
+    });
+    uid.starts_with(ITEM_SET_UID_PREFIX)
+        || marked_block
+        || LEGACY_ITEM_SET_PREFIXES.iter().any(|p| title.starts_with(p))
 }
 
 /// Every boot, tier 1-3, for keeping boots out of the situational block when
@@ -448,7 +478,7 @@ pub fn item_set_blocks(build: &ChampionBuild, alts: Option<&BuildAlternatives>) 
         }
     }
     if !boots.is_empty() {
-        blocks.push(item_block("Boots (first = most played)".to_string(), &boots));
+        blocks.push(item_block(BOOTS_BLOCK_LABEL.to_string(), &boots));
     }
 
     if !build.core_items.is_empty() {
@@ -496,7 +526,7 @@ pub fn item_set_blocks(build: &ChampionBuild, alts: Option<&BuildAlternatives>) 
 }
 
 /// Title with the champion, the skill priority and the first three levels,
-/// e.g. "Item set (QL): Ahri · Q > E > W · Q-E-W", so the order is visible in
+/// e.g. "QL: Ahri · Q > E > W · Q-E-W", so the order is visible in
 /// the shop. Parts that are unknown are left out.
 pub fn item_set_title(build: &ChampionBuild, champion: Option<&str>) -> String {
     let keys = |v: &[String], with_r: bool| -> Vec<String> {
@@ -519,9 +549,9 @@ pub fn item_set_title(build: &ChampionBuild, champion: Option<&str>) -> String {
         }
     }
     if parts.is_empty() {
-        ITEM_SET_PREFIX.to_string()
+        FALLBACK_ITEM_SET_TITLE.to_string()
     } else {
-        format!("{}: {}", ITEM_SET_PREFIX, parts.join(" · "))
+        format!("{} {}", ITEM_SET_TITLE_PREFIX, parts.join(" · "))
     }
 }
 
@@ -540,16 +570,30 @@ fn associated_champions(set: &serde_json::Value) -> Vec<i64> {
 
 /// Replace QueryLoL's set for this champion and keep everything else: the
 /// player's own sets and QueryLoL's sets for other champions.
-pub fn merge_item_sets(existing: Vec<serde_json::Value>, new_set: serde_json::Value, champion_id: i64) -> Vec<serde_json::Value> {
+///
+/// The new set is made the one the shop shows first: `priority` is set, and
+/// since sets of equal priority are sorted by `sortrank` in descending order,
+/// it gets a sortrank above every other set; it also goes first in the list,
+/// in case the client breaks ties by position.
+pub fn merge_item_sets(existing: Vec<serde_json::Value>, mut new_set: serde_json::Value, champion_id: i64) -> Vec<serde_json::Value> {
     let mut sets: Vec<serde_json::Value> = existing.into_iter()
         .filter(|set| {
             let title = set.get("title").and_then(|t| t.as_str()).unwrap_or("");
-            let ours = is_our_item_set(title);
+            let ours = is_our_item_set(set);
             let same_champ = associated_champions(set).contains(&champion_id);
             !(ours && (same_champ || title == LEGACY_ITEM_SET_TITLE))
         })
         .collect();
-    sets.push(new_set);
+    let top_rank = sets.iter()
+        .filter_map(|s| s.get("sortrank").and_then(|r| r.as_i64()))
+        .max()
+        .unwrap_or(0)
+        .max(0);
+    if new_set.is_object() {
+        new_set["priority"] = serde_json::json!(true);
+        new_set["sortrank"] = serde_json::json!(top_rank.saturating_add(1));
+    }
+    sets.insert(0, new_set);
     sets
 }
 
@@ -584,7 +628,7 @@ pub async fn apply_item_set(
         Some(_) => return Err("Unexpected item set format; not overwriting".to_string()),
     };
     let kept_own = existing.iter()
-        .filter(|s| !is_our_item_set(s.get("title").and_then(|t| t.as_str()).unwrap_or("")))
+        .filter(|s| !is_our_item_set(s))
         .count();
 
     let item_set = serde_json::json!({
@@ -2790,18 +2834,18 @@ mod item_set_tests {
             json!({"title": "QueryLoL Build", "associatedChampions": [103]}),       // same champ: replaced
             json!({"title": "QueryLoL Build", "associatedChampions": [86]}),        // other champ: kept
         ];
-        let new_set = json!({"title": "Item set (QL): Ahri", "associatedChampions": [103], "new": true});
+        let new_set = json!({"title": "Ahri · Q > E > W", "uid": item_set_uid(103), "associatedChampions": [103], "new": true});
         let merged = merge_item_sets(existing, new_set, 103);
         let titles: Vec<(String, i64)> = merged.iter()
             .map(|s| (s["title"].as_str().unwrap().to_string(), s["associatedChampions"][0].as_i64().unwrap()))
             .collect();
         assert_eq!(titles, vec![
+            ("Ahri · Q > E > W".into(), 103),
             ("My Jinx crit".into(), 222),
             ("My Ahri".into(), 103),
             ("QueryLoL Build".into(), 86),
-            ("Item set (QL): Ahri".into(), 103),
         ]);
-        assert_eq!(merged.last().unwrap()["new"], true);
+        assert_eq!(merged[0]["new"], true);
     }
 
     #[test]
@@ -2809,13 +2853,28 @@ mod item_set_tests {
         let mut b = build();
         b.skill_order = vec!["Q".into(), "E".into(), "W".into()];
         b.skill_levels = ["Q", "E", "W", "Q", "Q", "R"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(item_set_title(&b, Some("Ahri")), "Item set (QL): Ahri · Q > E > W · Q-E-W");
-        assert_eq!(item_set_title(&b, None), "Item set (QL): Q > E > W · Q-E-W");
+        assert_eq!(item_set_title(&b, Some("Ahri")), "QL: Ahri · Q > E > W · Q-E-W");
+        assert_eq!(item_set_title(&b, None), "QL: Q > E > W · Q-E-W");
         b.skill_levels.clear();
-        assert_eq!(item_set_title(&b, Some("Ahri")), "Item set (QL): Ahri · Q > E > W");
+        assert_eq!(item_set_title(&b, Some("Ahri")), "QL: Ahri · Q > E > W");
         b.skill_order.clear();
-        assert_eq!(item_set_title(&b, Some("Ahri")), "Item set (QL): Ahri");
-        assert_eq!(item_set_title(&b, None), "Item set (QL)");
+        assert_eq!(item_set_title(&b, Some("Ahri")), "QL: Ahri");
+        assert_eq!(item_set_title(&b, None), "QL: Recommended build");
+    }
+
+    #[test]
+    fn new_set_outranks_the_players_sets() {
+        let existing = vec![
+            json!({"title": "My Ahri", "associatedChampions": [103], "priority": true, "sortrank": 7}),
+            json!({"title": "My Ahri 2", "associatedChampions": [103], "sortrank": 1700000000000i64}),
+        ];
+        let merged = merge_item_sets(existing, json!({"title": "Ahri", "uid": item_set_uid(103), "associatedChampions": [103], "sortrank": 0}), 103);
+        assert_eq!(merged[0]["title"], "Ahri");
+        assert_eq!(merged[0]["priority"], true);
+        assert_eq!(merged[0]["sortrank"].as_i64().unwrap(), 1700000000001);
+        // The player's own sets are untouched.
+        assert_eq!(merged[1]["sortrank"], 7);
+        assert_eq!(merged[1]["priority"], true);
     }
 
     #[test]
@@ -2823,11 +2882,18 @@ mod item_set_tests {
         let existing = vec![
             json!({"title": "QueryLoL · Q > W > E · Q-W-E", "associatedChampions": [103]}),  // earlier fork title
             json!({"title": "Item set (QL): Ahri · Q > W > E", "associatedChampions": [103]}),
-            json!({"title": "Item set Ahri", "associatedChampions": [103]}),                 // player's own
+            json!({"title": "Ahri · Q > W > E", "uid": item_set_uid(103), "associatedChampions": [103]}),
+            // Ours, but the client gave it its own uid: found by the boots block.
+            json!({"title": "Ahri · W > Q > E", "uid": "abc", "associatedChampions": [103],
+                   "blocks": [{"type": "Boots (first = most played)", "items": []}]}),
+            // The player's own, even with a title that looks like ours.
+            json!({"title": "Ahri · Q > E > W", "uid": "def", "associatedChampions": [103],
+                   "blocks": [{"type": "Boots", "items": []}]}),
         ];
-        let merged = merge_item_sets(existing, json!({"title": "Item set (QL): Ahri · Q > E > W", "associatedChampions": [103]}), 103);
+        let merged = merge_item_sets(existing, json!({"title": "Ahri · Q > E > W · Q-E-W", "uid": item_set_uid(103), "associatedChampions": [103]}), 103);
         let titles: Vec<&str> = merged.iter().map(|s| s["title"].as_str().unwrap()).collect();
-        assert_eq!(titles, vec!["Item set Ahri", "Item set (QL): Ahri · Q > E > W"]);
+        assert_eq!(titles, vec!["Ahri · Q > E > W · Q-E-W", "Ahri · Q > E > W"]);
+        assert_eq!(merged[1]["uid"], "def");
     }
 
     fn page(id: i64, name: &str, deletable: bool) -> LcuRunePage {
@@ -2838,8 +2904,10 @@ mod item_set_tests {
     fn rune_page_deletes_ours_first_then_only_when_full() {
         let fixed = page(1, "Domination", false);
         let mine = page(100, "My Ahri page", true);
-        let ours = page(101, "QueryLoL vs Sylas", true);
+        let ours = page(101, "QL: Ahri vs Sylas", true);
+        let legacy = page(102, "(QL) Ahri", true);
         assert_eq!(rune_page_to_delete(&[fixed.clone(), mine.clone(), ours], Some(2)), Some(101));
+        assert_eq!(rune_page_to_delete(&[fixed.clone(), mine.clone(), legacy], Some(2)), Some(102));
         // A free slot: nothing of the player's is deleted.
         assert_eq!(rune_page_to_delete(&[fixed.clone(), mine.clone()], Some(2)), None);
         // Full, and no page of ours: the old behaviour (make room).
@@ -2849,9 +2917,12 @@ mod item_set_tests {
     }
 
     #[test]
-    fn matchup_rune_page_name_fits() {
-        assert_eq!(matchup_rune_page_name("Sylas"), "QueryLoL vs Sylas");
-        assert_eq!(matchup_rune_page_name("Nunu & Willump").chars().count(), 25);
+    fn rune_page_title_names_champion_and_opponent() {
+        assert_eq!(rune_page_title(Some("Ahri"), None), "QL: Ahri");
+        assert_eq!(rune_page_title(Some("Ahri"), Some("Sylas")), "QL: Ahri vs Sylas");
+        assert_eq!(rune_page_title(None, Some("Sylas")), "QL: vs Sylas");
+        assert_eq!(rune_page_title(None, None), "QL: Auto");
+        assert_eq!(rune_page_title(Some("Nunu & Willump"), Some("Kog'Maw")).chars().count(), 25);
     }
 
     #[test]
