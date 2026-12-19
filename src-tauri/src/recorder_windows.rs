@@ -806,6 +806,9 @@ impl Recorder {
         let started = Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            // Bind the whole wrapper first: a closure that only names
+            // `writer.0` captures just the COM pointer, which is not Send.
+            let writer = writer;
             let result = unsafe { writer.0.Finalize() }.map_err(err);
             let _ = tx.send(result);
         });
