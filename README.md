@@ -35,8 +35,12 @@ All of these are shown only while TAB is held; nothing pops up on its own.
 - **Any boots count as boots.** The "Recall ready" voice cue, the overlay's recall chip and the build strip asked for the exact recommended boots, so after buying other boots they kept telling you to go back for e.g. Sorcerer's Shoes. Any finished boots now count, and the build strip shows the boots you actually bought. Tier-3 boots and items that transform (Manamune → Muramana) also count as owned now.
 - **Elder only after Dragon Soul.** The timer called the next dragon "Elder" after four drakes in total, counting both teams. Elder only spawns once one team has four. It is now counted per team, and Elder is timed 6:00 after the soul drake or the last Elder (normal drakes stay at 5:00). If a drake's killer is unknown and it might have been the soul drake, it says "Dragon".
 
+### Post-game summary
+- **Back stays back.** Leaving the game summary with Back while the client was still on its post-game screen reopened the summary within a second. It now stays closed until the client leaves the post-game screen; the next game's summary opens as usual, and this game's summary can still be opened from match history.
+
 ### Recording (Windows)
 - **Recordings no longer stop after a few minutes.** Some hardware encoders silently skip frames. The original counted every skipped frame as still waiting in the encoder, and once six had piled up (a few minutes into a game) it held back every new frame, so the video stopped there with no error. The fork notices when the encoder has gone idle with frames still counted as waiting, writes them off and carries on.
+- **No yellow border.** Windows draws a yellow frame around a window that is being captured. The original already asked for no border, but Windows ignores that until the app has requested "borderless" access, which it never did. The fork requests it once at startup. Works on Windows 11; on Windows 10 the border cannot be turned off.
 - **Log file.** The app now writes a log to `%APPDATA%\ia.ixen.query-lol-desktop\logs\querylol.log` (macOS: `~/Library/Application Support/ia.ixen.query-lol-desktop/logs`). Before, release builds had nowhere to write it. At the end of each recording it says how many frames were written, held back and skipped.
 
 ### In-game advice switch

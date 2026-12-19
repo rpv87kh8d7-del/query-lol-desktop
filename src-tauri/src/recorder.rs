@@ -501,6 +501,13 @@ pub use imp::{has_permission, list_windows, media_duration, request_permission, 
 /// Whether this platform can record. The UI hides the setting elsewhere.
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
+/// Platform setup at app start. Windows: ask once for capture without the
+/// yellow border, well before the first game starts recording.
+pub fn prepare() {
+    #[cfg(windows)]
+    imp::request_borderless_capture();
+}
+
 /// What the recording is of, filled in from live and post-game data.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

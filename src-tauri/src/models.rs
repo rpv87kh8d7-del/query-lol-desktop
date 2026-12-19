@@ -91,6 +91,11 @@ pub struct AppState {
     pub post_game: Option<PostGameStats>,
     #[serde(skip)]
     pub viewing_past_match: bool,
+    /// The player left the post-game summary with Back while the client was
+    /// still on its post-game screen: do not open it again until the client
+    /// leaves that phase.
+    #[serde(skip)]
+    pub post_game_dismissed: bool,
     pub game_mode: String,
     pub aram_bench: Vec<AramBenchChampion>,
     pub auto_apply: bool,
@@ -264,6 +269,7 @@ impl Default for AppState {
             live_game: None,
             post_game: None,
             viewing_past_match: false,
+            post_game_dismissed: false,
             game_mode: "classic".to_string(),
             aram_bench: vec![],
             auto_apply: true,

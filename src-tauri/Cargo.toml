@@ -32,6 +32,8 @@ windows = { version = "0.61", features = [
     "Foundation",
     "Graphics",
     "Graphics_Capture",
+    # GraphicsCaptureAccess::RequestAccessAsync, for capture without the yellow border
+    "Security_Authorization_AppCapabilityAccess",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",
     "Win32_Foundation",

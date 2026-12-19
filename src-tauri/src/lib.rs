@@ -617,6 +617,15 @@ async fn poll_loop(
             }
         };
 
+        // Back from the summary holds only while the client stays on its
+        // post-game screen; the next game's summary opens as usual.
+        if phase != "WaitingForStats" && phase != "EndOfGame" {
+            let mut s = state.lock().await;
+            if s.post_game_dismissed {
+                s.post_game_dismissed = false;
+            }
+        }
+
         // A game that ends without reaching EndOfGame (remake, reconnect
         // loop) must not leave the recording running into the lobby.
         let in_game = matches!(
@@ -1060,7 +1069,7 @@ async fn poll_loop(
             }
         } else if phase == "WaitingForStats" || phase == "EndOfGame" {
             let mut s = state.lock().await;
-            if s.status != ConnectionStatus::PostGame {
+            if s.status != ConnectionStatus::PostGame && !s.post_game_dismissed {
                 // Transition into post-game: fetch stats once
                 match lcu::get_end_of_game_stats(&creds).await {
                     Ok(mut stats) => {
@@ -1551,6 +1560,9 @@ async fn back_to_lobby(
     s.status = models::ConnectionStatus::Connected;
     s.post_game = None;
     s.viewing_past_match = false;
+    // Otherwise the poll loop, seeing the client still on its post-game
+    // screen, fetches the stats again and reopens the summary within a second.
+    s.post_game_dismissed = true;
     let _ = app_handle.emit("app-state-changed", s.clone());
     Ok(())
 }
@@ -1886,6 +1898,7 @@ pub fn run() {
             // A crash or forced quit mid-game leaves a video with no metadata.
             let rec_dir = recorder::recordings_dir(app.handle());
             std::thread::spawn(move || recorder::recover_orphans(&rec_dir));
+            recorder::prepare();
             // Load persisted preferences
             let cfg = config::load(app.handle());
             let state = app.state::<SharedState>();

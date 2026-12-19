@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, HSTRING};
 use windows::Foundation::{TimeSpan, TypedEventHandler};
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureAccess, GraphicsCaptureAccessKind, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -85,6 +85,25 @@ fn init_com() {
         if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
             log::error!("recording: MFStartup failed: {}", err(e));
         }
+    });
+}
+
+/// Asks Windows, once per run, for capture without the yellow border it
+/// draws around a captured window. `SetIsBorderRequired(false)` on the
+/// session is ignored until this access is granted. Windows 11 (build 20348
+/// and later) only; on older builds the request fails and the border stays.
+/// Runs on its own thread, so a consent prompt can never hold up a recording.
+pub fn request_borderless_capture() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            init_com();
+            match GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless).and_then(|op| op.get()) {
+                // 4 = Allowed; anything else keeps the border.
+                Ok(status) => log::info!("recording: borderless capture access status {}", status.0),
+                Err(e) => log::info!("recording: borderless capture not available: {}", err(e)),
+            }
+        });
     });
 }
 
@@ -696,6 +715,7 @@ impl Recorder {
             .map_err(|e| format!("frame pool: {}", err(e)))?;
         let session = pool.CreateCaptureSession(&item).map_err(|e| format!("capture session: {}", err(e)))?;
         // Each of these needs a newer Windows build; capture works without.
+        // No border only once request_borderless_capture's access is granted.
         let _ = session.SetIsBorderRequired(false);
         let _ = session.SetMinUpdateInterval(TimeSpan { Duration: FRAME_HNS });
         let _ = session.SetIsCursorCaptureEnabled(true);
