@@ -93,6 +93,18 @@ fn set_match_history(s: &mut AppState, history: Vec<models::MatchHistoryEntry>) 
     orient_build_spells(s);
 }
 
+/// Links interrupted recordings to their games once match history is in
+/// (recorder::relink_interrupted), off the poll loop.
+fn relink_recordings(app: &tauri::AppHandle, history: &[models::MatchHistoryEntry]) {
+    let (app, history) = (app.clone(), history.to_vec());
+    std::thread::spawn(move || {
+        let dir = recorder::recordings_dir(&app);
+        if recorder::relink_interrupted(&dir, &history) > 0 {
+            let _ = app.emit("recordings-changed", ());
+        }
+    });
+}
+
 /// Swaps the build's spells (and the spell alternatives) so Flash sits on
 /// the user's key. Done when the build is stored, so the UI shows the same
 /// order the client receives and every apply path inherits it.
@@ -433,6 +445,7 @@ async fn watcher_loop(state: SharedState, app_handle: tauri::AppHandle) {
                     }
                     // Fetch match history and ranked stats
                     if let Ok(history) = lcu::get_match_history(&creds).await {
+                        relink_recordings(&app_handle, &history);
                         set_match_history(&mut s, history);
                     }
                     if let Ok(ranked) = lcu::get_ranked_stats(&creds).await {
@@ -1212,6 +1225,7 @@ async fn poll_loop(
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 let mut s = state.lock().await;
                 if let Ok(history) = lcu::get_match_history(&creds).await {
+                    relink_recordings(&app_handle, &history);
                     set_match_history(&mut s, history);
                 }
                 if let Ok(ranked) = lcu::get_ranked_stats(&creds).await {

@@ -58,6 +58,9 @@ const AUDIO_GAP_HNS: i64 = 200_000;
 /// How long the encoder may make no progress, with frames held back, before
 /// the frames it still counts as outstanding are taken as skipped (0.25 s).
 const ENCODER_STALL_HNS: i64 = 2_500_000;
+/// How long stop() waits for the sink writer's Finalize before saving the
+/// (fragmented, already playable) file without it.
+const FINALIZE_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn err(e: windows::core::Error) -> String {
     format!("{} (0x{:08X})", e.message(), e.code().0)
@@ -772,12 +775,14 @@ impl Recorder {
 
     /// Stops capture and audio and waits for the movie to be finalised.
     pub fn stop(mut self) -> Result<RecordingResult, String> {
+        log::info!("recording: stopping");
         let _ = self.session.0.Close();
         let _ = self.pool.0.Close();
         self.audio_stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.audio.take() {
             let _ = t.join();
         }
+        log::info!("recording: capture and audio stopped");
         let writer = self
             .sink
             .writer
@@ -793,7 +798,22 @@ impl Recorder {
             let _ = std::fs::remove_file(&self.path);
             return Err("no frames were captured (is League in exclusive fullscreen? Borderless or Windowed works)".into());
         }
-        unsafe { writer.0.Finalize() }.map_err(|e| format!("finalize: {}", err(e)))?;
+        // Finalize drains the encoder and closes the file. It has been seen
+        // not to return; the file is fragmented MP4 and already plays up to
+        // the last fragment, so after FINALIZE_TIMEOUT the recording is saved
+        // as it is rather than left without its game info. Finalize keeps
+        // running on its thread and may still complete.
+        let started = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = unsafe { writer.0.Finalize() }.map_err(err);
+            let _ = tx.send(result);
+        });
+        match rx.recv_timeout(FINALIZE_TIMEOUT) {
+            Ok(Ok(())) => log::info!("recording: finalized in {:.1} s", started.elapsed().as_secs_f64()),
+            Ok(Err(e)) => return Err(format!("finalize: {e}")),
+            Err(_) => log::warn!("recording: finalize still running after {} s; saving the file as written", FINALIZE_TIMEOUT.as_secs()),
+        }
         let duration_secs = *self.sink.last_hns.lock().unwrap_or_else(|e| e.into_inner()) as f64 / HNS as f64;
         log::info!("recording: {frames} frames written, {dropped} held back, {skipped} skipped by the encoder");
         let bytes = std::fs::metadata(&self.path).map(|m| m.len() as i64).unwrap_or(0);

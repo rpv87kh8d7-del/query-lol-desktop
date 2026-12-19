@@ -8,7 +8,7 @@
 //! H.264 rather than HEVC because WebView2 on Windows only plays HEVC with an
 //! optional extension, and recordings should play on both platforms.
 
-use crate::models::{GoldDiffPoint, KeyMoment, Mistake, RecordingStatus};
+use crate::models::{GoldDiffPoint, KeyMoment, MatchHistoryEntry, Mistake, RecordingStatus};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -697,13 +697,61 @@ pub fn is_recording(rec: &SharedRecorder) -> bool {
 /// Stops the current recording, names it after the game when there is one
 /// (Practice Tool games keep their timestamp name), writes its metadata and
 /// prunes old recordings.
+/// Unix seconds now.
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// What became of `Recorder::stop`.
+enum Stopped {
+    Done(Result<RecordingResult, String>),
+    /// Did not return within STOP_TIMEOUT. The file is fragmented MP4 and
+    /// already plays up to the last fragment.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    TimedOut,
+}
+
+/// How long the game info waits for the recorder to stop. On Windows the
+/// stop has been seen not to return at all, which left every recording
+/// without its game (and, until the app restarted, out of the list).
+#[cfg_attr(not(windows), allow(dead_code))]
+const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(windows)]
+fn stop_recorder(recorder: Recorder) -> Stopped {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(recorder.stop());
+    });
+    match rx.recv_timeout(STOP_TIMEOUT) {
+        Ok(result) => Stopped::Done(result),
+        Err(_) => Stopped::TimedOut,
+    }
+}
+
+#[cfg(not(windows))]
+fn stop_recorder(recorder: Recorder) -> Stopped {
+    Stopped::Done(recorder.stop())
+}
+
 pub fn finish(rec: &SharedRecorder, game: GameInfo) -> Option<RecordingResult> {
     let session = rec.lock().unwrap_or_else(|e| e.into_inner()).session.take()?;
     let path = session.recorder.path().to_path_buf();
     let failure = session.recorder.failure();
-    let stopped = session.recorder.stop();
+    let stopped = match stop_recorder(session.recorder) {
+        Stopped::Done(result) => result,
+        Stopped::TimedOut => {
+            log::warn!("recording: stop did not finish in {} s; saving the file as written", STOP_TIMEOUT.as_secs());
+            Err(String::new())
+        }
+    };
+    let timed_out = matches!(&stopped, Err(e) if e.is_empty());
     let error = match (&stopped, failure) {
         (_, Some(f)) => Some(format!("Recording failed mid-game ({f})")),
+        (Err(_), None) if timed_out => None,
         (Err(e), None) => Some(format!("Recording failed: {e}")),
         _ => None,
     };
@@ -717,7 +765,11 @@ pub fn finish(rec: &SharedRecorder, game: GameInfo) -> Option<RecordingResult> {
         Ok(r) => r,
         // Fragments written before the failure still play: keep them.
         Err(_) if std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) => RecordingResult {
-            duration_secs: media_duration(&path).unwrap_or(0.0),
+            // The file may still be held open by a stop that never returned:
+            // then its length is the time since the recording started.
+            duration_secs: media_duration(&path)
+                .filter(|d| *d > 0.0)
+                .unwrap_or_else(|| (now_secs() - session.created_at).max(0) as f64),
             bytes: std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0),
             path,
         },
@@ -748,6 +800,75 @@ pub fn finish(rec: &SharedRecorder, game: GameInfo) -> Option<RecordingResult> {
         prune(dir, KEEP_RECENT);
     }
     Some(result)
+}
+
+/// Display name for a queue id, as the live game shows it.
+fn queue_label(queue_id: i64) -> &'static str {
+    match queue_id {
+        420 => "Ranked Solo/Duo",
+        440 => "Ranked Flex",
+        400 => "Normal Draft",
+        430 => "Normal Blind",
+        490 => "Quickplay",
+        450 => "ARAM",
+        1700 | 1710 => "Arena",
+        _ => "",
+    }
+}
+
+/// The game a recording that started at `created_at` (Unix seconds) shows:
+/// the one created closest to a minute before it (recording starts as the
+/// game loads, a little after the game is created), within -3 to +15
+/// minutes, and not already linked to another recording.
+pub(crate) fn match_game<'a>(created_at: i64, history: &'a [MatchHistoryEntry], taken: &[i64]) -> Option<&'a MatchHistoryEntry> {
+    history.iter()
+        .filter(|e| e.game_id > 0 && e.timestamp > 0 && !taken.contains(&e.game_id))
+        .map(|e| (e, created_at - e.timestamp / 1000))
+        .filter(|(_, delta)| (-180..=900).contains(delta))
+        .min_by_key(|(_, delta)| (delta - 60).abs())
+        .map(|(e, _)| e)
+}
+
+/// Gives recordings that lost their game info (the app was closed, crashed
+/// or updated before the recording was finished) the game they recorded,
+/// from match history: champion, result, K/D/A and queue, and renames them
+/// to `{game_id}.mp4` so the game's summary finds them. They stay marked
+/// interrupted. Returns how many were linked.
+pub fn relink_interrupted(dir: &Path, history: &[MatchHistoryEntry]) -> usize {
+    let mut taken: Vec<i64> = videos(dir).iter()
+        .filter_map(|v| read_meta(v))
+        .map(|m| m.game.game_id)
+        .filter(|id| *id > 0)
+        .collect();
+    let mut linked = 0;
+    for video in videos(dir) {
+        let Some(mut meta) = read_meta(&video) else { continue };
+        // Only recordings cut short; a Practice Tool recording has no game id
+        // either, and must not be matched to some other game.
+        if !meta.interrupted || meta.game.game_id > 0 || meta.created_at <= 0 {
+            continue;
+        }
+        let Some(e) = match_game(meta.created_at, history, &taken) else { continue };
+        meta.game.game_id = e.game_id;
+        meta.game.champion_id = e.champion_id;
+        meta.game.win = Some(e.win);
+        (meta.game.kills, meta.game.deaths, meta.game.assists) = (e.kills, e.deaths, e.assists);
+        if meta.game.queue.is_empty() {
+            meta.game.queue = queue_label(e.queue_id).to_string();
+        }
+        taken.push(e.game_id);
+        let target = video.with_file_name(format!("{}.mp4", e.game_id));
+        let path = if !target.exists() && std::fs::rename(&video, &target).is_ok() {
+            let _ = std::fs::remove_file(video.with_extension("json"));
+            target
+        } else {
+            video.clone()
+        };
+        write_meta(&path, &meta);
+        log::info!("recording: linked {} to game {}", path.display(), e.game_id);
+        linked += 1;
+    }
+    linked
 }
 
 fn read_meta(video: &Path) -> Option<RecordingMeta> {
@@ -871,7 +992,28 @@ pub fn prune(dir: &Path, keep: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{EncoderGate, Gate};
+    use super::{EncoderGate, Gate, match_game};
+    use crate::models::MatchHistoryEntry;
+
+    fn hist(game_id: i64, created_secs: i64) -> MatchHistoryEntry {
+        MatchHistoryEntry {
+            game_id, champion_id: 131, queue_id: 420, game_mode: "CLASSIC".into(), win: true,
+            kills: 5, deaths: 3, assists: 7, duration_secs: 1800, timestamp: created_secs * 1000, cs: 150,
+            vision_score: 30, gold_earned: 11000, total_damage: 20000, position: "JUNGLE".into(),
+            team_id: 100, spell_ids: [11, 4],
+        }
+    }
+
+    #[test]
+    fn interrupted_recording_finds_its_game() {
+        let history = vec![hist(3, 10_000), hist(2, 7_000), hist(1, 4_000)];
+        // Recording started 70 s after game 2 was created.
+        assert_eq!(match_game(7_070, &history, &[]).map(|e| e.game_id), Some(2));
+        // Already linked to another recording: not reused.
+        assert_eq!(match_game(7_070, &history, &[2]).map(|e| e.game_id), None);
+        // Nothing near: no guess.
+        assert_eq!(match_game(20_000, &history, &[]).map(|e| e.game_id), None);
+    }
 
     const STALL: i64 = 2_500_000; // 0.25 s in 100 ns
     const FRAME: i64 = 166_666;
