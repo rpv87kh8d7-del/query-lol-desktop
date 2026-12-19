@@ -61,13 +61,20 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Fetches optimal builds from OP.GG the moment you pick a champion
 - **Auto-apply runes** — writes a full rune page (primary tree, secondary tree, stat shards)
 - **Auto-apply summoner spells** — sets the recommended spell pair
-- **Auto-apply item sets** — writes one item set per champion, titled with the skill priority and first three levels (e.g. `QueryLoL · Q > E > W · Q-E-W`, so it shows in the in-game shop): starter items, boots (most played first), core build with win and pick rate, up to two alternative cores, situational items from the champion's own item pool, and consumables & wards. Your own item sets are kept: the app reads the account's sets first and only replaces its own set for that champion (sets titled `QueryLoL…`), and writes nothing if that read fails
+- **Rune page name** — the page is named `QueryLoL vs {opponent}` when its runes were adjusted to your lane opponent, else `QueryLoL Auto`. Before writing it the app replaces its own earlier page, and only deletes one of yours when every page slot is full
+- **Auto-apply item sets** — writes one item set per champion, titled with the champion, the skill priority and the first three levels (e.g. `Item set (QL): Ahri · Q > E > W · Q-E-W`, so it shows in the in-game shop): starter items, boots (most played first), core build with win and pick rate, up to two alternative cores, situational items from the champion's own item pool, and consumables & wards. Your own item sets are kept: the app reads the account's sets first and only replaces its own set for that champion (sets titled `Item set (QL)…`, or `QueryLoL…` from earlier versions), and writes nothing if that read fails
 - **Alternative builds** — up to 3 options per category (runes, spells, items) with win rate and pick rate, switchable via tabs
 - **Matchup-adjusted build** — OP.GG's default build is an average over every game against every opponent. Once your lane opponent is known, QueryLoL also fetches the build filtered to that exact matchup and adjusts boots, starter, keystone and core items where players clearly build differently. Malphite into Sylas swaps Sunfire Aegis for Hollow Radiance (picked in 3% of all Malphite games but 73% against Sylas) and Plated Steelcaps for Mercury's Treads. A "vs" card lists each shift with both shares, and auto-apply re-applies the adjusted build. A change needs a shift of at least 10 points that is also well outside sampling noise, on matchups with 500+ games, because the matchup's most-played build often flips by chance. Top, jungle and mid only: across 48 measured matchups, bot-lane builds did not change with the lane opponent
 - **Skill order** — color-coded priority (Q/W/E/R) plus the full level-by-level order for levels 1-15, with evolution badges on the levels where champions like Kha'Zix pick one
 - **Ability details** — hover any skill pip for that ability's in-game preview clip, name, description, and per-rank cooldown / cost / range
 - **Item & rune tooltips** — hover any icon to see name, description, and gold cost
 - Manual "Apply" button when auto-apply is disabled
+
+### In-Game Overlay additions (fork)
+Shown only while you hold TAB, nothing pops up on its own:
+- **Skill order** — the level 1-18 order with your current level marked and the max order (e.g. `Q > E > W`)
+- **Your matchup note** — the note you wrote for this matchup in champ select
+- **Goal progress** — your own stat now against your per-game goal (deaths, CS/min, vision/min or KP)
 
 ### Champion Select — Drafting Intelligence
 - **Pick recommendations** — scrollable carousel of suggested champions scored 0-100, factoring in enemy counters, ally synergies, and meta strength

@@ -1650,6 +1650,30 @@
 .ov-tac-good { background: rgba(63,207,133,.16); color: var(--positive); }
 .ov-tac-bad, .ov-tac-vision { background: rgba(240,107,126,.16); color: var(--negative); }
 
+/* ==== Overlay: skill order and matchup note (fork) ==== */
+.ov-skills { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; }
+.ov-skills-prio { font-size: 12px; font-weight: 800; color: var(--accent-gold-text); letter-spacing: .04em; }
+.ov-skills-row { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; }
+.ov-skill {
+  display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 3px 0 4px;
+  border-radius: 6px; background: var(--surface-3); border: 1px solid transparent;
+}
+.ov-skill-lvl { font-size: 9px; font-weight: 700; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ov-skill-key { font-size: 13px; font-weight: 800; line-height: 1; }
+.ov-skill-q .ov-skill-key { color: #6fb6ff; }
+.ov-skill-w .ov-skill-key { color: #7ee0a8; }
+.ov-skill-e .ov-skill-key { color: #e9b86a; }
+.ov-skill-r .ov-skill-key { color: #f08a9b; }
+.ov-skill.is-past { opacity: .4; }
+.ov-skill.is-now { background: rgba(200,155,60,.22); border-color: var(--accent-gold); }
+.ov-skill.is-now .ov-skill-lvl { color: var(--accent-gold-text); }
+.ov-note { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; }
+.ov-note .ov-plan-header { align-items: center; justify-content: flex-start; gap: 6px; }
+.ov-note-text {
+  margin: 0; font-size: 12px; font-weight: 600; line-height: 1.35; color: var(--text-primary);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+
 /* ==== Overlay: level plan ==== */
 .ov-plan { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; }
 .ov-plan-header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 2px; }

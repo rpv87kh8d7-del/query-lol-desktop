@@ -520,17 +520,18 @@ async fn refresh_matchup(
         (base.build.clone(), None)
     };
 
-    let (old, auto_apply, summoner_id, alts) = {
+    let (old, auto_apply, summoner_id, alts, adjusted_vs) = {
         let mut s = state.lock().await;
         if s.champion_id != Some(base.champion_id) {
             return;
         }
         let old = s.build.clone();
         s.build = Some(build.clone());
+        let adjusted_vs = matchup.as_ref().map(|m| m.opponent_id);
         s.matchup = matchup;
         orient_build_spells(&mut s);
         let _ = app_handle.emit("app-state-changed", s.clone());
-        (old, s.auto_apply, s.summoner_id, s.build_alternatives.clone())
+        (old, s.auto_apply, s.summoner_id, s.build_alternatives.clone(), adjusted_vs)
     };
 
     if !auto_apply {
@@ -542,7 +543,8 @@ async fn refresh_matchup(
         != Some((&build.starter_items, &build.boots, &build.core_items));
     if runes_changed {
         if let Some(ref runes) = build.runes {
-            if let Err(e) = lcu::apply_runes(creds, runes).await {
+            let name = rune_page_name(creds, adjusted_vs).await;
+            if let Err(e) = lcu::apply_runes(creds, runes, &name).await {
                 log::warn!("Failed to apply matchup runes: {}", e);
             }
         }
@@ -553,6 +555,18 @@ async fn refresh_matchup(
                 log::warn!("Failed to apply matchup items: {}", e);
             }
         }
+    }
+}
+
+/// "QueryLoL vs {opponent}" when the runes were adjusted to a lane opponent,
+/// else the default name.
+async fn rune_page_name(creds: &models::LcuCredentials, adjusted_vs: Option<i64>) -> String {
+    match adjusted_vs {
+        Some(id) => match lcu::champion_name(creds, id).await {
+            Some(name) => lcu::matchup_rune_page_name(&name),
+            None => lcu::RUNE_PAGE_NAME.to_string(),
+        },
+        None => lcu::RUNE_PAGE_NAME.to_string(),
     }
 }
 
@@ -827,7 +841,7 @@ async fn poll_loop(
 
                         if auto_apply {
                             if let Some(ref runes) = build.runes {
-                                if let Err(e) = lcu::apply_runes(&creds, runes).await {
+                                if let Err(e) = lcu::apply_runes(&creds, runes, lcu::RUNE_PAGE_NAME).await {
                                     log::warn!("Failed to apply runes: {}", e);
                                 }
                             }
@@ -1220,7 +1234,8 @@ async fn apply_build_now(state: tauri::State<'_, SharedState>) -> Result<(), Str
 
     if let Some(ref build) = s.build {
         if let Some(ref runes) = build.runes {
-            lcu::apply_runes(&creds, runes).await?;
+            let name = rune_page_name(&creds, s.matchup.as_ref().map(|m| m.opponent_id)).await;
+            lcu::apply_runes(&creds, runes, &name).await?;
         }
         if let Some([s1, s2]) = build.summoner_spells {
             lcu::apply_summoner_spells(&creds, s1, s2).await?;
@@ -1276,7 +1291,7 @@ async fn select_build_option(
 
         if let Some(ref runes) = build.runes {
             if category == "runes" {
-                let _ = lcu::apply_runes(&creds, runes).await;
+                let _ = lcu::apply_runes(&creds, runes, lcu::RUNE_PAGE_NAME).await;
             }
         }
         if let Some([s1, s2]) = build.summoner_spells {

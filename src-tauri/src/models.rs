@@ -634,6 +634,10 @@ pub struct CategoryShares {
 pub struct LcuRunePage {
     pub id: Option<i64>,
     pub name: String,
+    /// Read from the client to tell the player's own pages from Riot's
+    /// fixed ones; never sent.
+    #[serde(default, skip_serializing)]
+    pub is_deletable: bool,
     pub primary_style_id: i64,
     pub sub_style_id: i64,
     pub selected_perk_ids: Vec<i64>,

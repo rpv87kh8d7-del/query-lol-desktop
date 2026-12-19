@@ -6446,6 +6446,15 @@ function OverlayApp() {
     }
   }, [state]);
 
+  // Matchup notes are written in the main window (champ select); reload them
+  // each time a game starts so a note saved just before loading shows up.
+  const [ovNotes, setOvNotes] = useState<Record<string, string>>({});
+  const inGame = !!state?.live_game;
+  useEffect(() => {
+    if (!inGame) return;
+    invoke<Record<string, string>>("get_matchup_notes").then(setOvNotes).catch(() => {});
+  }, [inGame]);
+
   if (!state || !state.live_game) return <div className="overlay"><span style={{ color: "var(--text-muted)", fontSize: 11 }}>Waiting for game data...</span></div>;
   const game = state.live_game;
   const ld = game.live_data;
@@ -6588,6 +6597,44 @@ function OverlayApp() {
     return { current, target, lagging: current < target * 0.7 && target >= 5 };
   })();
 
+  // --- Skill order (overlay) ---
+  // Static: OP.GG's level-by-level order with the current level marked. It is
+  // only shown while TAB is held; nothing pops up on level-up.
+  const ovSkillBuild = game.recommended_build ?? state.build;
+  const ovSkillLevels = (ovSkillBuild?.skill_levels ?? [])
+    .map(k => k.trim().toUpperCase())
+    .filter(k => k === "Q" || k === "W" || k === "E" || k === "R")
+    .slice(0, 18);
+  const ovSkillPriority = (ovSkillBuild?.skill_order ?? [])
+    .map(k => k.trim().toUpperCase())
+    .filter((k, i, all) => (k === "Q" || k === "W" || k === "E") && all.indexOf(k) === i);
+
+  // --- Matchup note (overlay) ---
+  const ovNote = me && myEnemy && me.champion_id > 0 && myEnemy.champion_id > 0
+    ? (ovNotes[`${me.champion_id}:${myEnemy.champion_id}`] ?? "").trim()
+    : "";
+
+  // --- Goal progress (overlay): your own stat now against your goal ---
+  const goalChip: { text: string; met: boolean } | null = (() => {
+    const goal = state.game_goal;
+    if (!goal || !ld || !me?.live || isAramQueue(game.queue_name)) return null;
+    const minutes = ld.game_time / 60;
+    const spec = GOAL_METRICS[goal.metric];
+    let value: number;
+    switch (goal.metric) {
+      case "deaths": value = me.live.deaths; break;
+      case "cs_min": if (minutes < 3) return null; value = me.live.cs / minutes; break;
+      case "vision_min": if (minutes < 5) return null; value = me.live.ward_score / minutes; break;
+      case "kp":
+        if (allyKills < 3) return null;
+        value = (me.live.kills + me.live.assists) / allyKills * 100; break;
+      default: return null; // damage share is not in the live data
+    }
+    const rounded = Number(value.toFixed(spec.decimals));
+    const met = spec.atMost ? rounded <= goal.target : rounded >= goal.target;
+    return { text: `Goal · ${formatGoalValue(goal.metric, rounded)} / ${goalText(goal)}`, met };
+  })();
+
   return (
     <div className="overlay">
       {/* Header: ally kills + game time + gold diff + enemy kills */}
@@ -6647,10 +6694,13 @@ function OverlayApp() {
 
       {/* Tactical line + objectives. The overlay is click-through, so
           everything has to read without hovering: no titles. */}
-      {(recall || waveAdvice || (visionAdvice && visionAdvice.lagging) || ovSpawnsVisible.length > 0) && (
+      {(recall || waveAdvice || goalChip || (visionAdvice && visionAdvice.lagging) || ovSpawnsVisible.length > 0) && (
       <div className="ov-card ov-tac-card">
-      {(recall || waveAdvice || (visionAdvice && visionAdvice.lagging)) && (
+      {(recall || waveAdvice || goalChip || (visionAdvice && visionAdvice.lagging)) && (
         <div className="ov-tactical">
+          {goalChip && (
+            <span className={`ov-tac-chip ${goalChip.met ? "ov-tac-good" : "ov-tac-bad"}`}>{goalChip.text}</span>
+          )}
           {recall && (
             <span className={`ov-tac-chip ov-tac-recall ${recall.affordable ? "ov-tac-ready" : ""}`}>
               {recall.affordable ? `B · ${recall.item} ready` : `${recall.gold}g to ${recall.item}`}
@@ -6725,6 +6775,38 @@ function OverlayApp() {
               <span className="ov-build-tag">+{ovPen.gainPercent}%</span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Skill order — level by level, current level marked */}
+      {ovSkillLevels.length > 0 && (
+        <div className="ov-card ov-skills">
+          <div className="ov-plan-header">
+            <span className="ov-plan-header-title">Skills</span>
+            {ovSkillPriority.length >= 2 && <span className="ov-skills-prio">{ovSkillPriority.join(" > ")}</span>}
+          </div>
+          <div className="ov-skills-row">
+            {ovSkillLevels.map((k, i) => {
+              const lvl = i + 1;
+              return (
+                <span key={lvl} className={`ov-skill ov-skill-${k.toLowerCase()} ${lvl === currentLevel ? "is-now" : ""} ${lvl < currentLevel ? "is-past" : ""}`}>
+                  <span className="ov-skill-lvl">{lvl}</span>
+                  <span className="ov-skill-key">{k}</span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Your own matchup note */}
+      {ovNote && myEnemy && (
+        <div className="ov-card ov-note">
+          <div className="ov-plan-header">
+            <span className="ov-plan-header-title">Your note vs</span>
+            <ChampionIcon championId={myEnemy.champion_id} size={18} />
+          </div>
+          <p className="ov-note-text">{ovNote}</p>
         </div>
       )}
 
