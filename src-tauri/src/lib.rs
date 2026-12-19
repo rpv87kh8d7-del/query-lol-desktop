@@ -1792,8 +1792,48 @@ async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
     }
 }
 
+/// Where release builds write their log: the app's data folder, e.g.
+/// %APPDATA%\ia.ixen.query-lol-desktop\logs on Windows. A release build has
+/// no console, so without this every log line was lost.
+fn log_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+    };
+    Some(base?.join("ia.ixen.query-lol-desktop").join("logs"))
+}
+
+/// Opens querylol.log for appending; past 5 MB it is moved to querylol.old.log.
+fn log_file() -> Option<std::fs::File> {
+    let dir = log_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("querylol.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 5_000_000).unwrap_or(false) {
+        let _ = std::fs::rename(&path, dir.join("querylol.old.log"));
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+}
+
+/// Info and up from the app, warnings and up from libraries. `RUST_LOG`
+/// still overrides it. Debug builds log to the console as before.
+fn init_logging() {
+    let env = env_logger::Env::default().default_filter_or("warn,query_lol_desktop_lib=info");
+    let mut builder = env_logger::Builder::from_env(env);
+    if !cfg!(debug_assertions) {
+        if let Some(file) = log_file() {
+            builder.target(env_logger::Target::Pipe(Box::new(file)));
+        }
+    }
+    builder.init();
+}
+
 pub fn run() {
-    env_logger::init();
+    init_logging();
 
     let state: SharedState = Arc::new(Mutex::new(AppState::default()));
 

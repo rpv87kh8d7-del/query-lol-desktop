@@ -245,3 +245,18 @@
 .csel-note-save { background: var(--accent-gold); border-color: var(--accent-gold); color: var(--bg-primary); }
 .csel-note-save:hover { background: var(--accent-gold-hover); color: var(--bg-primary); }
 .csel-hero-rec { font-size: 12px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* ==== Matchup tips (fork) ==== */
+.csel-tips-toggle.is-on { color: var(--accent-gold-text); border-color: var(--accent-gold-line); }
+.csel-tips {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+}
+.csel-tip {
+  font-size: 12px; line-height: 1.35; color: var(--text-primary);
+  padding: 6px 9px; border-radius: 8px; background: var(--surface-2, rgba(255,255,255,.03));
+  border-left: 3px solid var(--border-strong);
+}
+.csel-tip-you { border-left-color: var(--positive); }
+.csel-tip-enemy { border-left-color: var(--negative); }
+.csel-tip-info { border-left-color: var(--accent-gold-line, #8a6d2b); }

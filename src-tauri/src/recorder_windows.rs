@@ -9,7 +9,7 @@
 //! plain MP4 (unplayable after a crash), crops a larger window instead of
 //! scaling it and queues frames without bound.
 
-use super::{CaptureWindow, RecordingResult};
+use super::{CaptureWindow, EncoderGate, Gate, RecordingResult};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -55,6 +55,9 @@ const RING: usize = 8;
 /// Silence longer than this between audio packets is filled with zeros so
 /// audio stays aligned with video (loopback sends nothing during silence).
 const AUDIO_GAP_HNS: i64 = 200_000;
+/// How long the encoder may make no progress, with frames held back, before
+/// the frames it still counts as outstanding are taken as skipped (0.25 s).
+const ENCODER_STALL_HNS: i64 = 2_500_000;
 
 fn err(e: windows::core::Error) -> String {
     format!("{} (0x{:08X})", e.message(), e.code().0)
@@ -279,6 +282,10 @@ struct Sink {
     audio_next: Mutex<i64>,
     frames: AtomicU64,
     dropped: AtomicU64,
+    /// Back-pressure from the encoder statistics; see `EncoderGate`.
+    gate: Mutex<EncoderGate>,
+    /// Frames the encoder skipped and that were written off.
+    skipped: AtomicU64,
     failure: Mutex<Option<String>>,
 }
 
@@ -326,11 +333,19 @@ impl Sink {
         // encoded samples until a fragment closes, long after the encoder
         // has let go of the surface.
         let mut st = MF_SINK_WRITER_STATISTICS { cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
-        if unsafe { writer.0.GetStatistics(self.video_stream, &mut st) }.is_ok()
-            && st.qwNumSamplesReceived.saturating_sub(st.qwNumSamplesEncoded) >= (RING - 2) as u64
-        {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
+        if unsafe { writer.0.GetStatistics(self.video_stream, &mut st) }.is_ok() {
+            let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+            match gate.admit(st.qwNumSamplesReceived, st.qwNumSamplesEncoded, t, (RING - 2) as u64, ENCODER_STALL_HNS) {
+                Gate::Admit => {}
+                Gate::Rebased { written_off } => {
+                    let total = self.skipped.fetch_add(written_off, Ordering::Relaxed) + written_off;
+                    log::warn!("recording: encoder skipped {written_off} frame(s) ({total} so far); continuing");
+                }
+                Gate::Drop => {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+            }
         }
         let result = (|| -> windows::core::Result<()> {
             let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
@@ -667,6 +682,8 @@ impl Recorder {
             audio_next: Mutex::new(0),
             frames: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            gate: Mutex::new(EncoderGate::default()),
+            skipped: AtomicU64::new(0),
             failure: Mutex::new(None),
         });
 
@@ -750,6 +767,7 @@ impl Recorder {
             .ok_or("recording already stopped")?;
         let frames = self.sink.frames.load(Ordering::Relaxed);
         let dropped = self.sink.dropped.load(Ordering::Relaxed);
+        let skipped = self.sink.skipped.load(Ordering::Relaxed);
         if frames == 0 {
             drop(writer);
             let _ = std::fs::remove_file(&self.path);
@@ -757,7 +775,7 @@ impl Recorder {
         }
         unsafe { writer.0.Finalize() }.map_err(|e| format!("finalize: {}", err(e)))?;
         let duration_secs = *self.sink.last_hns.lock().unwrap_or_else(|e| e.into_inner()) as f64 / HNS as f64;
-        log::info!("recording: {frames} frames written, {dropped} dropped by the encoder");
+        log::info!("recording: {frames} frames written, {dropped} held back, {skipped} skipped by the encoder");
         let bytes = std::fs::metadata(&self.path).map(|m| m.len() as i64).unwrap_or(0);
         Ok(RecordingResult { path: self.path.clone(), bytes, duration_secs })
     }

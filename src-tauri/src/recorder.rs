@@ -388,6 +388,72 @@ mod imp {
     }
 }
 
+/// What to do with a captured frame, from the encoder's statistics.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Gate {
+    /// Send it to the encoder.
+    Admit,
+    /// The encoder still holds too many frames: skip this one.
+    Drop,
+    /// The encoder sat idle with frames counted as outstanding: it skipped
+    /// them (rate control), and they will never be counted as encoded. They
+    /// are written off and this frame is sent.
+    Rebased { written_off: u64 },
+}
+
+/// Back-pressure for the Windows encoder. Frames go into a small ring of GPU
+/// surfaces, so a frame may only be sent while fewer than `limit` sent frames
+/// are still unencoded (`received - encoded` in the sink writer statistics).
+///
+/// Some hardware encoders silently skip frames under constant bitrate. A
+/// skipped frame is received but never encoded, so that difference grows by
+/// one for each skip and never shrinks: a few minutes into a game it reached
+/// the limit and every frame after it was dropped, and the video stopped there.
+/// So when the encoder makes no progress for `stall_hns` while frames are held
+/// back, the outstanding count is taken as skipped frames and written off.
+#[derive(Debug, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct EncoderGate {
+    /// Received-but-never-encoded frames written off so far.
+    skew: u64,
+    /// Video time and encoded count when frames started being held back.
+    stall: Option<(i64, u64)>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl EncoderGate {
+    pub(crate) fn admit(&mut self, received: u64, encoded: u64, t: i64, limit: u64, stall_hns: i64) -> Gate {
+        let gap = received.saturating_sub(encoded);
+        // The encoder caught up on frames written off: count them again.
+        if gap < self.skew {
+            self.skew = gap;
+        }
+        if gap - self.skew < limit {
+            self.stall = None;
+            return Gate::Admit;
+        }
+        match self.stall {
+            // Still busy: frames are being encoded, so they are really queued.
+            Some((_, enc0)) if enc0 != encoded => {
+                self.stall = Some((t, encoded));
+                Gate::Drop
+            }
+            Some((t0, _)) if t - t0 >= stall_hns => {
+                let written_off = gap - self.skew;
+                self.skew = gap;
+                self.stall = None;
+                Gate::Rebased { written_off }
+            }
+            Some(_) => Gate::Drop,
+            None => {
+                self.stall = Some((t, encoded));
+                Gate::Drop
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 #[path = "recorder_windows.rs"]
 mod imp;
@@ -798,6 +864,59 @@ pub fn prune(dir: &Path, keep: usize) {
 
 #[cfg(test)]
 mod tests {
+    use super::{EncoderGate, Gate};
+
+    const STALL: i64 = 2_500_000; // 0.25 s in 100 ns
+    const FRAME: i64 = 166_666;
+
+    #[test]
+    fn gate_admits_while_the_encoder_keeps_up() {
+        let mut g = EncoderGate::default();
+        for i in 0..100u64 {
+            assert_eq!(g.admit(i + 2, i, i as i64 * FRAME, 6, STALL), Gate::Admit);
+        }
+    }
+
+    #[test]
+    fn gate_writes_off_skipped_frames_instead_of_stopping_for_good() {
+        let mut g = EncoderGate::default();
+        // The encoder skipped 6 frames over time: 6 received are never encoded.
+        let (received, encoded) = (1000u64, 994u64);
+        let mut t = 0i64;
+        let mut dropped = 0;
+        let outcome = loop {
+            match g.admit(received, encoded, t, 6, STALL) {
+                Gate::Drop => { dropped += 1; t += FRAME; }
+                other => break other,
+            }
+            assert!(dropped < 100, "never recovered");
+        };
+        assert_eq!(outcome, Gate::Rebased { written_off: 6 });
+        assert!(dropped <= 16, "held back {dropped} frames");
+        // From here on, frames flow again with the same counters.
+        assert_eq!(g.admit(1001, 995, t + FRAME, 6, STALL), Gate::Admit);
+    }
+
+    #[test]
+    fn gate_waits_while_the_encoder_is_really_busy() {
+        let mut g = EncoderGate::default();
+        // Six outstanding, and the encoder keeps finishing frames: a real
+        // queue, so frames wait and nothing is written off, however long.
+        for i in 0..60u64 {
+            assert_eq!(g.admit(1006 + i, 1000 + i, i as i64 * FRAME, 6, STALL), Gate::Drop);
+        }
+    }
+
+    #[test]
+    fn gate_counts_written_off_frames_again_when_the_encoder_catches_up() {
+        let mut g = EncoderGate::default();
+        let mut t = 0;
+        while g.admit(1006, 1000, t, 6, STALL) == Gate::Drop { t += FRAME; }
+        // The six were only late after all: gap back to 0, skew follows it down.
+        assert_eq!(g.admit(1010, 1010, t + FRAME, 6, STALL), Gate::Admit);
+        for i in 0..6u64 { assert_eq!(g.admit(1011 + i, 1010, t + FRAME * (2 + i as i64), 6, STALL), if i < 5 { Gate::Admit } else { Gate::Drop }); }
+    }
+
     use super::*;
 
     #[test]

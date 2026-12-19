@@ -807,6 +807,11 @@ pub struct LiveGamePlayer {
     // None = no premade signal. Assigned per team from shared recent match history.
     #[serde(default)]
     pub premade_group: Option<u8>,
+    /// Positive playstyle badges from their recent games ("Farmer", "Vision",
+    /// ...). Riot's policy allows honouring players, not labels that could
+    /// lead to negative preconceptions, so there are no negative badges.
+    #[serde(default)]
+    pub badges: Vec<String>,
     // Live in-game stats (updated during game)
     pub live: Option<LivePlayerStats>,
 }

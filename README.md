@@ -31,11 +31,27 @@ All of these are shown only while TAB is held; nothing pops up on its own.
 - **Nothing is cut off.** The overlay window resizes to its content, and the bottom corners use the window's real size (the original assumed 260 px, so part of the overlay ended up below the screen).
 - **Size and background.** Overlay size 80-130 % and card background 50-100 % in Settings, saved between sessions.
 
+### Voice cues and objective timers
+- **Any boots count as boots.** The "Recall ready" voice cue, the overlay's recall chip and the build strip asked for the exact recommended boots, so after buying other boots they kept telling you to go back for e.g. Sorcerer's Shoes. Any finished boots now count, and the build strip shows the boots you actually bought. Tier-3 boots and items that transform (Manamune → Muramana) also count as owned now.
+- **Elder only after Dragon Soul.** The timer called the next dragon "Elder" after four drakes in total, counting both teams. Elder only spawns once one team has four. It is now counted per team, and Elder is timed 6:00 after the soul drake or the last Elder (normal drakes stay at 5:00). If a drake's killer is unknown and it might have been the soul drake, it says "Dragon".
+
+### Recording (Windows)
+- **Recordings no longer stop after a few minutes.** Some hardware encoders silently skip frames. The original counted every skipped frame as still waiting in the encoder, and once six had piled up (a few minutes into a game) it held back every new frame, so the video stopped there with no error. The fork notices when the encoder has gone idle with frames still counted as waiting, writes them off and carries on.
+- **Log file.** The app now writes a log to `%APPDATA%\ia.ixen.query-lol-desktop\logs\querylol.log` (macOS: `~/Library/Application Support/ia.ixen.query-lol-desktop/logs`). Before, release builds had nowhere to write it. At the end of each recording it says how many frames were written, held back and skipped.
+
+### In-game advice switch
+The in-game features that can conflict with Riot's third-party rules (enemy summoner spell timers, enemy item-completion alerts, wave/recall/vision advice and their voice cues, live situational item advice, the in-game level plan with spike notices, enemy buff countdowns) sit behind one switch, `IN_GAME_ADVICE` in `src/App.tsx`. It is **on** in this fork. Riot does not allow apps to notify players of power spikes, tell them what to do from the game state, or track enemy cooldowns, so set it to `false` to build a version without them.
+
+### Matchup tips, playstyle badges and post-game ranking
+- **Matchup tips.** Concrete advice for your lane matchup: who outranges whom (attack range), the enemy ability with the longest early cooldown and when to trade around it, their ult's cooldown, whether they heal, shield, have hard CC, engage or burst, and what to buy against their damage type. In champ select a **Tips** button on the Lane plan card swaps the level plan for the tips; on TAB the first two show in the overlay.
+- **Playstyle badges for other players.** In the live game, players get up to three positive badges from their recent Summoner's Rift games, judged against a bar for their main role: Farmer, Vision, Teamplayer, Aggressive, Damage dealer, Rich, Survivor. Only positive badges, as Riot's policy allows honouring players but not labels that could lead to negative preconceptions.
+- **Post-game ranking 1st-10th.** Every player in the game is ranked on how they played, next to their name on the scoreboard, and your own place shows at the top ("3rd of 10"). Each stat is compared with the whole lobby and weighted by role: supports on vision and kill participation, junglers on participation, laners on farm and damage; deaths count against and winning adds a little. The MVP badge stays.
+
 ### Build and release
 - **Update check disabled.** The in-app updater points at the original's releases and would install its build over this one.
 - **No updater artifacts.** The build no longer needs the original's private signing key, so GitHub Actions builds the fork as is.
 - **Version 0.28.1**, so the fork's installer is told apart from the original's 0.28.0.
-- **Unit tests** for the item set and rune page logic (`cd src-tauri && cargo test item_set`).
+- **Unit tests** for the item set, rune page, playstyle badge and recording back-pressure logic (`cd src-tauri && cargo test item_set`, `cargo test badges` and `cargo test gate`).
 
 Armor and magic resist rune shards against the lane opponent were considered and left out: those shards were removed from the game in patch 14.2.
 

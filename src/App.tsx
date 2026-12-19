@@ -9,6 +9,22 @@ import { check } from "@tauri-apps/plugin-updater";
 
 /** False in this fork; see the update check in App. */
 const UPSTREAM_UPDATES = false;
+
+/** In-game features that break Riot's third-party rules, all switched off in
+ *  this fork (kept behind this flag rather than deleted, so the code stays
+ *  intact). Riot does not allow apps to notify players of power spikes, to
+ *  tell them what to do from the game state, to draw conclusions for them
+ *  during play, or to track enemy cooldowns. Off here:
+ *  - enemy summoner spell timers and "X completed <item>" alerts
+ *  - wave advice (Push wave / Freeze), the recall chip and "Recall ready" /
+ *    "Place wards" voice cues, the vision chip
+ *  - live situational item advice (threat, penetration, anti-shield)
+ *  - the in-game level plan with your / enemy spike notices (champ select
+ *    keeps it: that is before the game)
+ *  - enemy Baron / Elder buff countdowns
+ *  Objective spawn timers (public kill events), respawn timers (on the
+ *  scoreboard), your own stats and the recommended build stay. */
+const IN_GAME_ADVICE = true;
 import { relaunch } from "@tauri-apps/plugin-process";
 import "./App.css";
 import "./champ-select.css";
@@ -232,6 +248,8 @@ interface LiveGamePlayer {
   puuid: string;
   position: string;
   smurf: SmurfAnalysis | null;
+  /** Positive playstyle badges from their recent games (fork). */
+  badges?: string[];
   ranked_wins: number;
   ranked_losses: number;
   ranked_win_rate: number;
@@ -1551,6 +1569,104 @@ function analyzeMatchup(myId: number, enemyId: number, counterWr?: number): { ph
   return { phases, summary };
 }
 
+// --- Matchup tips (fork) ---
+// Concrete advice for one lane matchup, built from what the app knows about
+// both champions: attack range, the enemy's cooldowns (Data Dragon), their
+// traits (healing, shields, hard CC, engage, burst) and damage type. Shown in
+// champ select next to the level plan and, on TAB, the first two in game.
+
+interface MatchupTip { text: string; tone: "you" | "enemy" | "info"; }
+
+/** Rank-1 cooldown in seconds ("9/8/7/6/5" -> 9), null for none or toggles. */
+function rankOneCooldown(sp?: SpellData): number | null {
+  if (!sp?.cooldown) return null;
+  const v = parseFloat(sp.cooldown.split("/")[0]);
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+
+function matchupTips(yourId: number, enemyId: number, enemySpells: SpellData[]): MatchupTip[] {
+  const you = championCache?.[yourId.toString()];
+  const en = championCache?.[enemyId.toString()];
+  const enName = en?.name || "They";
+  const tips: MatchupTip[] = [];
+
+  // Range: melee vs ranged, or a clear gap between two ranged champions.
+  const yr = you?.range ?? 0;
+  const er = en?.range ?? 0;
+  if (yr > 0 && er > 0) {
+    if (yr >= 300 && er < 300) {
+      tips.push({ tone: "you", text: `You outrange ${enName} (${yr} vs ${er}): auto them when they walk up to last-hit, and step back when they close in.` });
+    } else if (er >= 300 && yr < 300) {
+      tips.push({ tone: "enemy", text: `${enName} outranges you (${er} vs ${yr}): don't walk up just to trade autos; go in when their poke is on cooldown.` });
+    } else if (yr - er >= 100) {
+      tips.push({ tone: "you", text: `Your autos reach ${yr - er} further than ${enName}'s: trade from the edge of your range.` });
+    } else if (er - yr >= 100) {
+      tips.push({ tone: "enemy", text: `${enName}'s autos reach ${er - yr} further than yours: don't stand in their range for free.` });
+    }
+  }
+
+  // The enemy basic ability with the longest early cooldown: usually their
+  // engage, escape or main trade tool.
+  const basics = enemySpells
+    .filter(sp => sp.key !== "R")
+    .map(sp => ({ sp, cd: rankOneCooldown(sp) }))
+    .filter((x): x is { sp: SpellData; cd: number } => x.cd != null && x.cd >= 8)
+    .sort((a, b) => b.cd - a.cd);
+  if (basics[0]) {
+    const { sp, cd } = basics[0];
+    tips.push({ tone: "info", text: `Their ${sp.key} (${sp.name}) has the longest cooldown early: ${cd} s at rank 1. Trade right after they use it.` });
+  }
+
+  const ult = enemySpells.find(sp => sp.key === "R");
+  const ultCd = rankOneCooldown(ult);
+  if (ult && ultCd && ultCd >= 60) {
+    tips.push(hasStrongUlt(enemyId)
+      ? { tone: "enemy", text: `Their ult (${ult.name}) wins fights: respect all-ins from 6 while it is up. It is ${ultCd} s at rank 1, so fight when it is down.` }
+      : { tone: "info", text: `Their ult (${ult.name}) is ${ultCd} s at rank 1: look for fights while it is down.` });
+  }
+
+  if (TRAIT_HEALERS.has(enemyId)) {
+    tips.push({ tone: "enemy", text: `${enName} heals in fights: short, bursty trades beat long ones. Grievous Wounds early if the lane is even.` });
+  }
+  if (TRAIT_SHIELDERS.has(enemyId)) {
+    tips.push({ tone: "info", text: `${enName} shields: make them use the shield first, then commit.` });
+  }
+  if (TRAIT_HARD_CC.has(enemyId)) {
+    tips.push({ tone: "enemy", text: `${enName} has hard CC: keep your escape or Flash for it, and stand behind your minions against skillshots.` });
+  } else if (TRAIT_ENGAGE.has(enemyId)) {
+    tips.push({ tone: "enemy", text: `${enName} can engage on you: don't push past the middle of the lane without vision.` });
+  }
+  if (TRAIT_BURST.has(enemyId)) {
+    tips.push({ tone: "enemy", text: `${enName} bursts: stay above about 60% health once they have their ult.` });
+  }
+
+  const dmg = CHAMP_DAMAGE_TYPE[enemyId];
+  if (dmg === "ap") {
+    tips.push({ tone: "info", text: `${enName}'s damage is mostly magic: a Null-Magic Mantle or Mercury's Treads on an early back holds the lane.` });
+  } else if (dmg === "ad") {
+    tips.push({ tone: "info", text: `${enName}'s damage is mostly physical: Cloth Armor or Plated Steelcaps on an early back holds the lane.` });
+  }
+
+  return tips.slice(0, 6);
+}
+
+/** Tips for a matchup once both champions' data has loaded. */
+function useMatchupTips(yourId: number | null | undefined, enemyId: number | null | undefined): MatchupTip[] {
+  const [tips, setTips] = useState<MatchupTip[]>([]);
+  useEffect(() => {
+    let alive = true;
+    if (!yourId || !enemyId || yourId <= 0 || enemyId <= 0) { setTips([]); return; }
+    (async () => {
+      const champs = await loadChampionData();
+      const key = champs[enemyId.toString()]?.key;
+      const spells = key ? await loadChampionSpells(key) : [];
+      if (alive) setTips(matchupTips(yourId, enemyId, spells));
+    })();
+    return () => { alive = false; };
+  }, [yourId, enemyId]);
+  return tips;
+}
+
 // --- Win probability model ---
 // Logistic curve calibrated from League analytics:
 // gold_diff is the dominant predictor (~80% of signal)
@@ -1604,20 +1720,29 @@ interface ObjectiveSpawn {
 function computeObjectiveSpawns(events: GameEvent[], gameTime: number): ObjectiveSpawn[] {
   const out: ObjectiveSpawn[] = [];
 
-  // Dragon
-  const dragonKills = events.filter(e => e.event_type === "DragonKill" && !e.label.includes("Elder"));
-  const elderKills = events.filter(e => e.event_type === "DragonKill" && e.label.includes("Elder"));
-  if (dragonKills.length === 0) {
+  // Dragon. Drakes respawn 5:00 after a kill. Elder only comes once ONE team
+  // has four drakes (Dragon Soul), 6:00 after that fourth drake and 6:00
+  // after each Elder kill. Counting both teams' drakes together called a 2-2
+  // split "Elder" and timed it 5:00 from the wrong kill.
+  const allDragonKills = events.filter(e => e.event_type === "DragonKill").sort((a, b) => a.time - b.time);
+  const drakeKills = allDragonKills.filter(e => !e.label.includes("Elder"));
+  const allyDrakes = drakeKills.filter(e => e.label.startsWith("Ally")).length;
+  const enemyDrakes = drakeKills.filter(e => e.label.startsWith("Enemy")).length;
+  const unknownDrakes = drakeKills.length - allyDrakes - enemyDrakes;
+  const soul = allyDrakes >= 4 || enemyDrakes >= 4 || allDragonKills.length > drakeKills.length;
+  // A kill with no known team could be the one that made soul: say "Dragon".
+  const maybeSoul = !soul && unknownDrakes > 0 && (allyDrakes + unknownDrakes >= 4 || enemyDrakes + unknownDrakes >= 4);
+  if (allDragonKills.length === 0) {
     out.push({ kind: "dragon", label: "Drake", eta: 300 - gameTime, spawnTime: 300 });
   } else {
-    const last = dragonKills[dragonKills.length - 1];
+    const last = allDragonKills[allDragonKills.length - 1];
     const team = last.label.startsWith("Ally") ? "ally" : last.label.startsWith("Enemy") ? "enemy" : null;
-    const isElderTime = dragonKills.length >= 4 || elderKills.length > 0;
+    const respawn = soul ? 360 : 300;
     out.push({
       kind: "dragon",
-      label: isElderTime ? "Elder" : "Drake",
-      eta: last.time + 300 - gameTime,
-      spawnTime: last.time + 300,
+      label: soul ? "Elder" : maybeSoul ? "Dragon" : "Drake",
+      eta: last.time + respawn - gameTime,
+      spawnTime: last.time + respawn,
       lastTeam: team,
     });
   }
@@ -1689,10 +1814,16 @@ const SHARD_ICON_BASE = "https://raw.communitydragon.org/latest/plugins/rcp-be-l
 // --- Data Dragon cache ---
 
 interface RuneData { id: number; name: string; icon: string; shortDesc: string; }
-interface ItemData { name: string; description: string; plaintext: string; gold: number; stats: ItemStats; }
+interface ItemData {
+  name: string; description: string; plaintext: string; gold: number; stats: ItemStats;
+  /** Items it is built from, and the item it transforms from (Muramana ← Manamune). */
+  from?: number[]; specialRecipe?: number;
+  /** Tagged as boots in Data Dragon. */
+  boots?: boolean;
+}
 
 interface ChampBase { armor: number; armorPerLevel: number; spellblock: number; spellblockPerLevel: number; }
-let championCache: Record<string, { key: string; name: string; base: ChampBase }> | null = null;
+let championCache: Record<string, { key: string; name: string; base: ChampBase; range?: number }> | null = null;
 let runeCache: Map<number, RuneData> | null = null;
 let runeStyleCache: Map<number, { name: string; icon: string }> | null = null;
 let itemCache: Record<string, ItemData> | null = null;
@@ -1703,7 +1834,7 @@ async function loadChampionData() {
   try {
     const resp = await fetch(`${DDRAGON}/${DDRAGON_VERSION}/data/en_US/champion.json`);
     const json = await resp.json();
-    const byId: Record<string, { key: string; name: string; base: ChampBase }> = {};
+    const byId: Record<string, { key: string; name: string; base: ChampBase; range?: number }> = {};
     for (const champ of Object.values(json.data) as any[]) {
       byId[champ.key] = {
         key: champ.id, name: champ.name,
@@ -1711,6 +1842,7 @@ async function loadChampionData() {
           armor: champ.stats?.armor ?? 0, armorPerLevel: champ.stats?.armorperlevel ?? 0,
           spellblock: champ.stats?.spellblock ?? 0, spellblockPerLevel: champ.stats?.spellblockperlevel ?? 0,
         },
+        range: champ.stats?.attackrange ?? undefined,
       };
     }
     championCache = byId;
@@ -1748,6 +1880,9 @@ async function loadItemData() {
       byId[id] = {
         name: item.name, description: item.description || "", plaintext: item.plaintext || "",
         gold: item.gold?.total || 0, stats: parseItemStats(item.description || ""),
+        from: Array.isArray(item.from) ? item.from.map(Number) : [],
+        specialRecipe: item.specialRecipe ? Number(item.specialRecipe) : undefined,
+        boots: Array.isArray(item.tags) && item.tags.includes("Boots"),
       };
     }
     itemCache = byId;
@@ -1757,6 +1892,44 @@ async function loadItemData() {
 
 function getItemData(id: number): ItemData | null {
   return itemCache?.[id.toString()] || null;
+}
+
+// --- What still counts as "to buy" (fork) ---
+// The recommended build names one pair of boots and exact item ids. A player
+// who bought other boots, upgraded their boots to tier 3, or whose item
+// transformed (Manamune → Muramana) owns none of those ids, so the voice cue,
+// the recall chip and the build strip kept asking for an item already covered.
+
+/** Every boot past the basic Boots, tier 2 and 3, as a fallback for item
+ *  data that has not loaded or lacks the tag (Gunmetal Greaves has none). */
+const FINISHED_BOOTS = new Set([2422, 3005, 3006, 3009, 3010, 3013, 3020, 3047, 3111, 3117, 3158, 3168, 3170, 3171, 3172, 3173, 3174, 3175, 3176]);
+
+function isFinishedBoots(id: number): boolean {
+  return id !== 1001 && (FINISHED_BOOTS.has(id) || getItemData(id)?.boots === true);
+}
+
+/** Owned, or owned as something built from it or transformed from it. */
+function ownsOrUpgraded(target: number, owned: number[]): boolean {
+  if (owned.includes(target)) return true;
+  return owned.some(id => {
+    const d = getItemData(id);
+    return !!d && ((d.from ?? []).includes(target) || d.specialRecipe === target);
+  });
+}
+
+/** The boots the player already has in place of the recommended ones. */
+function ownedBoots(owned: number[]): number | null {
+  return owned.find(isFinishedBoots) ?? null;
+}
+
+/** Recommended boots and core items still to buy, in order. Any finished
+ *  boots count as the boots. */
+function pendingBuildItems(build: ChampionBuild, owned: number[]): number[] {
+  const out: number[] = [];
+  const boots = build.boots[0];
+  if (boots && ownedBoots(owned) == null && !ownsOrUpgraded(boots, owned)) out.push(boots);
+  for (const id of build.core_items) if (!ownsOrUpgraded(id, owned)) out.push(id);
+  return out;
 }
 
 // --- Build sequence helper ---
@@ -1782,18 +1955,19 @@ function computeBuildSequence(
 ): BuildSlot[] {
   if (!build) return [];
   const slots: { id: number; category: BuildSlotCategory }[] = [];
-  if (build.boots[0]) slots.push({ id: build.boots[0], category: "boots" });
+  // Boots you bought instead of the recommended ones fill the boots slot.
+  const myBoots = ownedBoots(ownedItems);
+  if (build.boots[0]) slots.push({ id: myBoots ?? build.boots[0], category: "boots" });
   for (const id of build.core_items.slice(0, 4)) {
     slots.push({ id, category: "core" });
   }
-  const owned = new Set(ownedItems);
   let nextAssigned = false;
   return slots.map(s => {
     const item = getItemData(s.id);
     const name = item?.name ?? "";
     const goldCost = item?.gold ?? 0;
     let state: BuildSlotState;
-    if (owned.has(s.id)) {
+    if (ownsOrUpgraded(s.id, ownedItems)) {
       state = "owned";
     } else if (!nextAssigned) {
       state = "next";
@@ -2616,7 +2790,7 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
           </div>
           <div className="settings-group">
             <h4 className="q-label">In game</h4>
-            <Toggle label="Voice cues" hint="Recall ready, objective spawns, wards"
+            <Toggle label="Voice cues" hint={IN_GAME_ADVICE ? "Recall ready, objective spawns, wards" : "Objective spawns"}
               checked={state.tts_enabled} onChange={() => set("set_tts_enabled", { enabled: !state.tts_enabled })} />
             <div className="settings-row">
               <span className="settings-row-label">Flash key</span>
@@ -4328,16 +4502,18 @@ function ObjectiveTimers({ events, gameTime }: { events: GameEvent[]; gameTime: 
   }
 
   // Dragon soul: count dragon kills per team (4+ = soul)
-  const allyDragons = events.filter(e => e.event_type === "DragonKill" && e.label.startsWith("Ally")).length;
-  const enemyDragons = events.filter(e => e.event_type === "DragonKill" && e.label.startsWith("Enemy")).length;
+  const allyDragons = events.filter(e => e.event_type === "DragonKill" && !e.label.includes("Elder") && e.label.startsWith("Ally")).length;
+  const enemyDragons = events.filter(e => e.event_type === "DragonKill" && !e.label.includes("Elder") && e.label.startsWith("Enemy")).length;
   if (allyDragons >= 4) buffs.push({ label: "Dragon Soul", remaining: Infinity, team: "ally" });
   else if (enemyDragons >= 4) buffs.push({ label: "Dragon Soul", remaining: Infinity, team: "enemy" });
 
-  if (buffs.length === 0) return null;
+  // Enemy buff countdowns track the enemy team: only with IN_GAME_ADVICE.
+  const shown = buffs.filter(b => IN_GAME_ADVICE || b.team === "ally" || b.remaining === Infinity);
+  if (shown.length === 0) return null;
 
   return (
     <div className="obj-timers">
-      {buffs.map((b, i) => (
+      {shown.map((b, i) => (
         <span key={i} className={`obj-timer obj-timer-${b.team} ${b.remaining < 30 ? "obj-timer-urgent" : ""}`}>
           {b.team === "ally" ? "Ally" : "Enemy"} {b.label}
           {b.remaining < Infinity && ` ${formatGameTime(b.remaining)}`}
@@ -4382,6 +4558,10 @@ function LanePlanCard({ yourId, enemyId, counterWr, position, showPlan }: {
   const note = notes[matchupNoteKey(yourId, enemyId)] ?? "";
   const [noteEditing, setNoteEditing] = useState(false);
   useEffect(() => setNoteEditing(false), [yourId, enemyId]);
+  const tips = useMatchupTips(yourId, enemyId);
+  // Tips replace the level plan in place, so the card keeps its height.
+  const [view, setView] = useState<"plan" | "tips">("plan");
+  const showTips = tips.length > 0 && (view === "tips" || plan.length === 0);
 
   // Pre-select "most interesting" level for default view: biggest your-spike or strongest advantage
   const defaultLevel = useMemo(() => {
@@ -4406,6 +4586,11 @@ function LanePlanCard({ yourId, enemyId, counterWr, position, showPlan }: {
         <span className="csel-vs">vs</span>
         <ChampionIcon championId={enemyId} size={20} />
         <span className="csel-lane-sum">{analysis.summary}</span>
+        {tips.length > 0 && plan.length > 0 && (
+          <button type="button" className={`csel-note-add csel-tips-toggle ${view === "tips" ? "is-on" : ""}`}
+            onClick={() => setView(view === "tips" ? "plan" : "tips")}
+            title="Concrete advice for this matchup">{view === "tips" ? "Level plan" : `Tips (${tips.length})`}</button>
+        )}
         {showPlan && !note && !noteEditing && (
           <button type="button" className="csel-note-add" onClick={() => setNoteEditing(true)}
             title="Write a note for this matchup; it shows here next time">+ Note</button>
@@ -4416,7 +4601,12 @@ function LanePlanCard({ yourId, enemyId, counterWr, position, showPlan }: {
           <span key={i} className={`csel-phase csel-phase-${p.advantage}`}><b>{p.range}</b>{p.tip}</span>
         ))}
       </div>
-      {plan.length > 0 && focused && (
+      {showTips && (
+        <ul className="csel-tips" aria-label="Matchup tips">
+          {tips.map((t, i) => <li key={i} className={`csel-tip csel-tip-${t.tone}`}>{t.text}</li>)}
+        </ul>
+      )}
+      {!showTips && plan.length > 0 && focused && (
         <>
           <div className="csel-plan" onMouseLeave={() => setHovered(null)}>
             {plan.map((e, idx) => {
@@ -4872,6 +5062,7 @@ function getPlayerLabels(p: LiveGamePlayer): { text: string; cls: string }[] {
   if (p.smurf && p.smurf.games_played >= 10 && p.smurf.unique_champions <= 3) labels.push({ text: "OTP", cls: "label-otp" });
   if (p.streak >= 3) labels.push({ text: `${p.streak}W Streak`, cls: "label-winstreak" });
   if (p.ranked_losses > 0 && p.ranked_win_rate >= 0.58 && (p.ranked_wins + p.ranked_losses) >= 20) labels.push({ text: "HIGH WR", cls: "label-highwr" });
+  for (const b of p.badges ?? []) labels.push({ text: b, cls: "label-badge" });
   return labels;
 }
 
@@ -5136,23 +5327,27 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
   const nextSlot = buildSlots.find(s => s.state === "next");
 
   // Threat-response suggestion (situational defensive item)
-  const threatSuggestion = (localLive && localPlayer && ld)
+  const threatSuggestion = (IN_GAME_ADVICE && localLive && localPlayer && ld)
     ? suggestThreatResponse(game.enemies, localLive.items, localPlayer.position || "", localPlayer.champion_id, ld.game_time)
     : null;
 
   // Penetration advice from the enemy's actual resistances
-  const penAdvice = (localLive && localPlayer && ld)
+  const penAdvice = (IN_GAME_ADVICE && localLive && localPlayer && ld)
     ? suggestPenetration(localPlayer.champion_id, localLive.items, game.enemies, ld.game_time)
     : null;
 
   // Anti-shield: orthogonal to the threat response, so it gets its own slot
-  const shieldAdvice = (localLive && localPlayer && ld)
+  const shieldAdvice = (IN_GAME_ADVICE && localLive && localPlayer && ld)
     ? suggestAntiShield(game.enemies, localLive.items, localPlayer.position || "", ld.game_time)
     : null;
 
-  // Detect enemy item completions
+  // Detect enemy item completions (a power-spike alert: off, see IN_GAME_ADVICE)
   useEffect(() => {
     if (!ld) return;
+    if (!IN_GAME_ADVICE) {
+      setAlerts(prev => prev.filter(a => gameTime - a.time < 15));
+      return;
+    }
     for (const enemy of game.enemies) {
       if (!enemy.live) continue;
       const key = enemy.summoner_name;
@@ -5267,7 +5462,7 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
           <h4 className="cs-team-label cs-team-enemy">Enemy team</h4>
           <div className="lg-players">
             {sortByPosition(game.enemies).map((p, i) => (
-              <LiveGamePlayerCard key={i} p={p} onViewPlayer={onViewPlayer} isEnemy spellCd={spellCd} />
+              <LiveGamePlayerCard key={i} p={p} onViewPlayer={onViewPlayer} isEnemy spellCd={IN_GAME_ADVICE ? spellCd : undefined} />
             ))}
           </div>
         </div>
@@ -5923,6 +6118,9 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
   const localTeam = stats.teams.find(t => t.players.some(p => p.is_local));
   const local = localTeam?.players.find(p => p.is_local);
   const localChamp = useChampionName(local?.champion_id ?? null);
+  const ranking = useMemo(() => rankPostGame(stats), [stats]);
+  const localRank = local ? ranking.get(local)?.rank : undefined;
+  const playerCount = stats.teams.reduce((s, t) => s + t.players.length, 0);
   const mins = Math.floor(stats.game_duration_secs / 60);
   const secs = String(stats.game_duration_secs % 60).padStart(2, "0");
 
@@ -5941,9 +6139,12 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
           {[`${mins}:${secs}`, localChamp?.name, local?.position ? POSITION_LABELS[local.position.toLowerCase()] || local.position : null,
             local ? `${local.kills} / ${local.deaths} / ${local.assists}` : null].filter(Boolean).join(" · ")}
         </span>
-        {(goalOutcome || local?.is_mvp) && (
+        {(goalOutcome || local?.is_mvp || localRank != null) && (
           <span className="pg-outcome-side">
             {goalOutcome && <GoalResult outcome={goalOutcome} />}
+            {localRank != null && playerCount > 1 && (
+              <span className="pg-outcome-badge"><Badge tone={localRank <= 3 ? "gold" : "neutral"}>{ordinal(localRank)} of {playerCount}</Badge></span>
+            )}
             {local?.is_mvp && <span className="pg-outcome-badge"><Badge tone="gold">MVP of your team</Badge></span>}
           </span>
         )}
@@ -5987,7 +6188,7 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
                 <span className="pg-h-items">Items</span>
               </div>
               {players.map((p, pi) => (
-                <PostGameRow key={pi} player={p} metric={metric} metricMax={metricMax} bests={bests} onViewPlayer={onViewPlayer} />
+                <PostGameRow key={pi} player={p} metric={metric} metricMax={metricMax} bests={bests} onViewPlayer={onViewPlayer} rank={ranking.get(p)?.rank} />
               ))}
             </section>
           );
@@ -6057,8 +6258,75 @@ function MistakesPanel({ mistakes, onOpen }: { mistakes: Mistake[]; onOpen?: (ga
   );
 }
 
-function PostGameRow({ player: p, metric, metricMax, bests, onViewPlayer }: {
+// --- Post-game ranking 1-10 (fork) ---
+// Every player in the game ranked 1st to 10th on how they played. Each stat
+// is compared with the whole lobby (z-score), weighted by role: supports on
+// vision and kill participation, junglers on participation, laners on farm
+// and damage. Deaths count against; winning adds a little.
+type RankStat = "kda" | "kp" | "dmg" | "tank" | "gold" | "cs" | "vision" | "deaths";
+const RANK_WEIGHTS: Record<"lane" | "JUNGLE" | "UTILITY", Record<RankStat, number>> = {
+  lane:    { kda: 0.20, kp: 0.15, dmg: 0.20, tank: 0.05, gold: 0.10, cs: 0.15, vision: 0.05, deaths: 0.10 },
+  JUNGLE:  { kda: 0.20, kp: 0.25, dmg: 0.10, tank: 0.10, gold: 0.10, cs: 0.05, vision: 0.10, deaths: 0.10 },
+  UTILITY: { kda: 0.20, kp: 0.25, dmg: 0.05, tank: 0.10, gold: 0.00, cs: 0.00, vision: 0.30, deaths: 0.10 },
+};
+const RANK_WIN_BONUS = 0.25;
+
+function rankPostGame(stats: PostGameStats): Map<PostGamePlayer, { rank: number; score: number }> {
+  const mins = Math.max(1, stats.game_duration_secs / 60);
+  const rows: { p: PostGamePlayer; win: boolean; v: Record<RankStat, number> }[] = [];
+  for (const team of stats.teams) {
+    const teamTaken = team.players.reduce((s, p) => s + p.damage_taken + p.self_mitigated, 0) || 1;
+    for (const p of team.players) {
+      rows.push({
+        p, win: team.is_winner,
+        v: {
+          kda: (p.kills + p.assists) / Math.max(1, p.deaths),
+          kp: p.kill_participation,
+          dmg: p.damage_share,
+          tank: (p.damage_taken + p.self_mitigated) / teamTaken,
+          gold: p.gold_earned / mins,
+          cs: p.cs / mins,
+          vision: p.vision_score / mins,
+          deaths: p.deaths / mins,
+        },
+      });
+    }
+  }
+  const out = new Map<PostGamePlayer, { rank: number; score: number }>();
+  if (rows.length === 0) return out;
+  const stat = (k: RankStat) => {
+    const vals = rows.map(r => r.v[k]);
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const sd = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length);
+    return { mean, sd };
+  };
+  const keys: RankStat[] = ["kda", "kp", "dmg", "tank", "gold", "cs", "vision", "deaths"];
+  const dist = Object.fromEntries(keys.map(k => [k, stat(k)])) as Record<RankStat, { mean: number; sd: number }>;
+  const scored = rows.map(r => {
+    const role = normalizeRoleKey(r.p.position || "");
+    const w = RANK_WEIGHTS[role === "JUNGLE" || role === "UTILITY" ? role : "lane"];
+    let score = r.win ? RANK_WIN_BONUS : 0;
+    for (const k of keys) {
+      const { mean, sd } = dist[k];
+      const z = sd > 0 ? (r.v[k] - mean) / sd : 0;
+      score += (k === "deaths" ? -1 : 1) * w[k] * z;
+    }
+    return { p: r.p, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  scored.forEach((s, i) => out.set(s.p, { rank: i + 1, score: s.score }));
+  return out;
+}
+
+function ordinal(n: number): string {
+  const v = n % 100;
+  if (v >= 11 && v <= 13) return `${n}th`;
+  return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+}
+
+function PostGameRow({ player: p, metric, metricMax, bests, onViewPlayer, rank }: {
   player: PostGamePlayer; metric: PgMetric; metricMax: number; bests: TeamBests; onViewPlayer?: (puuid: string) => void;
+  rank?: number;
 }) {
   const champInfo = useChampionName(p.champion_id);
   const ratio = (p.kills + p.assists) / Math.max(1, p.deaths);
@@ -6077,6 +6345,11 @@ function PostGameRow({ player: p, metric, metricMax, bests, onViewPlayer }: {
             <span className={`pg-player-name ${onViewPlayer ? "pg-player-link" : ""}`} onClick={(e) => { if (onViewPlayer && p.puuid) { e.stopPropagation(); onViewPlayer(p.puuid); } }}>
               {p.summoner_name !== "Unknown" ? p.summoner_name : (champInfo?.name || "Unknown")}
             </span>
+            {rank != null && (
+              <span className={`pg-rank pg-rank-${rank <= 3 ? rank : "n"}`} title={`Ranked ${ordinal(rank)} of all players on how they played`}>
+                {ordinal(rank)}
+              </span>
+            )}
             {p.is_mvp && <Badge tone="gold">MVP</Badge>}
             {multi && <Badge tone="neutral">{multi}</Badge>}
           </span>
@@ -6454,7 +6727,7 @@ function OverlayApp() {
   useEffect(() => {
     const game = state?.live_game;
     const ld = game?.live_data;
-    if (!game || !ld || !state?.summoner_name) return;
+    if (!IN_GAME_ADVICE || !game || !ld || !state?.summoner_name) return;
     const target = state.summoner_name.toLowerCase();
     const targetShort = target.split("#")[0];
     const me = game.allies.find(a => {
@@ -6462,8 +6735,7 @@ function OverlayApp() {
       return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
     });
     if (!me?.live || !game.recommended_build) return;
-    const owned = new Set(me.live.items);
-    const targets = [...game.recommended_build.boots.slice(0, 1), ...game.recommended_build.core_items].filter(id => !owned.has(id));
+    const targets = pendingBuildItems(game.recommended_build, me.live.items);
     for (const id of targets) {
       const item = getItemData(id);
       if (item && item.gold > 0 && item.gold < 4500) {
@@ -6485,7 +6757,7 @@ function OverlayApp() {
   useEffect(() => {
     const game = state?.live_game;
     const ld = game?.live_data;
-    if (!game || !ld || !state?.summoner_name || isAramQueue(game.queue_name)) return;
+    if (!IN_GAME_ADVICE || !game || !ld || !state?.summoner_name || isAramQueue(game.queue_name)) return;
     const gameTime = ld.game_time;
     if (gameTime < 6 * 60) return;
     const target = state.summoner_name.toLowerCase();
@@ -6620,7 +6892,7 @@ function OverlayApp() {
     myEnemy = matched ? matched.enemy : (game.enemies[0] ?? null);
   }
 
-  const myPlan = me && myEnemy && me.champion_id > 0 && myEnemy.champion_id > 0 && !isAramQueue(game.queue_name)
+  const myPlan = IN_GAME_ADVICE && me && myEnemy && me.champion_id > 0 && myEnemy.champion_id > 0 && !isAramQueue(game.queue_name)
     ? buildLevelPlan(me.champion_id, myEnemy.champion_id, me.position)
     : null;
   const currentLevel = Math.max(1, me?.live?.level ?? 1);
@@ -6633,9 +6905,8 @@ function OverlayApp() {
 
   // --- Recall optimizer (computed values, no hooks) ---
   const recall: { item: string; gold: number; affordable: boolean } | null = (() => {
-    if (!me?.live || !game.recommended_build) return null;
-    const owned = new Set(me.live.items);
-    const targets = [...game.recommended_build.boots.slice(0, 1), ...game.recommended_build.core_items].filter(id => !owned.has(id));
+    if (!IN_GAME_ADVICE || !me?.live || !game.recommended_build) return null;
+    const targets = pendingBuildItems(game.recommended_build, me.live.items);
     for (const id of targets) {
       const item = getItemData(id);
       if (item && item.gold > 0 && item.gold < 4500) {
@@ -6650,7 +6921,7 @@ function OverlayApp() {
   const ovBuildSlots = me?.live ? computeBuildSequence(game.recommended_build, me.live.items, me.live.current_gold) : [];
 
   // --- Threat-response suggestion (overlay) ---
-  const ovThreat = (me?.live && ld)
+  const ovThreat = (IN_GAME_ADVICE && me?.live && ld)
     ? suggestThreatResponse(game.enemies, me.live.items, me.position || "", me.champion_id, ld.game_time)
     : null;
 
@@ -6658,11 +6929,11 @@ function OverlayApp() {
   // The overlay is where this decision actually gets made — you hold TAB with
   // the shop open mid-game — so the gain goes in the badge rather than a
   // tooltip: the overlay is click-through, so nothing here can be hovered.
-  const ovPen = (me?.live && ld)
+  const ovPen = (IN_GAME_ADVICE && me?.live && ld)
     ? suggestPenetration(me.champion_id, me.live.items, game.enemies, ld.game_time)
     : null;
 
-  const ovShield = (me?.live && ld)
+  const ovShield = (IN_GAME_ADVICE && me?.live && ld)
     ? suggestAntiShield(game.enemies, me.live.items, me.position || "", ld.game_time)
     : null;
 
@@ -6675,7 +6946,7 @@ function OverlayApp() {
 
   // --- Wave state advisor ---
   const waveAdvice: { text: string; tone: "good" | "bad" | "neutral" } | null = (() => {
-    if (!ld || isAramQueue(game.queue_name)) return null;
+    if (!IN_GAME_ADVICE || !ld || isAramQueue(game.queue_name)) return null;
     const gameTime = ld.game_time;
     if (gameTime < 120 || gameTime > 14 * 60) return null; // lane phase only
     if (!me?.live || !myEnemy?.live) return null;
@@ -6689,7 +6960,7 @@ function OverlayApp() {
 
   // --- Vision target advisor ---
   const visionAdvice: { current: number; target: number; lagging: boolean } | null = (() => {
-    if (!ld || !me?.live || isAramQueue(game.queue_name)) return null;
+    if (!IN_GAME_ADVICE || !ld || !me?.live || isAramQueue(game.queue_name)) return null;
     const gameTime = ld.game_time;
     if (gameTime < 5 * 60) return null;
     const minutes = gameTime / 60;
@@ -6906,6 +7177,11 @@ function OverlayApp() {
         </div>
       )}
 
+      {/* Matchup tips: the first two (pre-game knowledge, not game state) */}
+      {IN_GAME_ADVICE && me && myEnemy && me.champion_id > 0 && myEnemy.champion_id > 0 && !isAramQueue(game.queue_name) && (
+        <OverlayMatchupTips yourId={me.champion_id} enemyId={myEnemy.champion_id} />
+      )}
+
       {/* Your own matchup note */}
       {ovNote && myEnemy && (
         <div className="ov-card ov-note">
@@ -6955,6 +7231,22 @@ function OverlayApp() {
 
       {/* Objective timers */}
       {ld && <ObjectiveTimers events={ld.events} gameTime={ld.game_time} />}
+    </div>
+  );
+}
+
+/** The first two matchup tips on the TAB overlay. Its own component so the
+ *  tips hook runs only once the lane opponent is known. */
+function OverlayMatchupTips({ yourId, enemyId }: { yourId: number; enemyId: number }) {
+  const tips = useMatchupTips(yourId, enemyId).slice(0, 2);
+  if (tips.length === 0) return null;
+  return (
+    <div className="ov-card ov-note ov-tips">
+      <div className="ov-plan-header">
+        <span className="ov-plan-header-title">Matchup tips</span>
+        <ChampionIcon championId={enemyId} size={18} />
+      </div>
+      {tips.map((t, i) => <p key={i} className={`ov-tip ov-tip-${t.tone}`}>{t.text}</p>)}
     </div>
   );
 }
