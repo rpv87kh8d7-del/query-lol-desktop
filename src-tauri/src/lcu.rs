@@ -457,7 +457,7 @@ fn stats_label(base: &str, opt: &ItemOption) -> String {
 /// The blocks of the item set: starter, boots, core (with its stats when it
 /// is one of OP.GG's listed builds), up to two alternative cores, situational
 /// items from the champion's own item pool, and consumables.
-pub fn item_set_blocks(build: &ChampionBuild, alts: Option<&BuildAlternatives>) -> Vec<serde_json::Value> {
+pub fn item_set_blocks(build: &ChampionBuild, alts: Option<&BuildAlternatives>, team: Option<&TeamItems>) -> Vec<serde_json::Value> {
     let mut blocks = vec![];
 
     if !build.starter_items.is_empty() {
@@ -487,6 +487,20 @@ pub fn item_set_blocks(build: &ChampionBuild, alts: Option<&BuildAlternatives>) 
             .map(|o| stats_label("Core Build", o))
             .unwrap_or_else(|| "Core Build".to_string());
         blocks.push(item_block(label, &build.core_items));
+    }
+
+    // Against this enemy team, right under the core, where it is seen first.
+    if let Some(t) = team {
+        let mut ids: Vec<i64> = vec![];
+        for id in &t.items {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        if !ids.is_empty() {
+            let label = if t.label.trim().is_empty() { "Vs this team".to_string() } else { format!("Vs this team: {}", t.label.trim()) };
+            blocks.push(item_block(label, &ids));
+        }
     }
 
     if let Some(a) = alts {
@@ -597,13 +611,37 @@ pub fn merge_item_sets(existing: Vec<serde_json::Value>, mut new_set: serde_json
     sets
 }
 
-pub async fn apply_item_set(
-    creds: &LcuCredentials,
-    summoner_id: i64,
+/// The item set QueryLoL writes for one champion.
+pub fn build_item_set(
     champion_id: i64,
+    champion: Option<&str>,
     build: &ChampionBuild,
     alts: Option<&BuildAlternatives>,
-) -> Result<(), String> {
+    team: Option<&TeamItems>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "uid": item_set_uid(champion_id),
+        "title": item_set_title(build, champion),
+        "type": "custom",
+        "map": "SR",
+        "mode": "any",
+        "priority": true,
+        "sortrank": 0,
+        "startedFrom": "blank",
+        "blocks": item_set_blocks(build, alts, team),
+        "associatedChampions": [champion_id],
+        "associatedMaps": [11],
+        "preferredItemSlots": [],
+    })
+}
+
+/// Write item sets for one or more champions in a single read and write.
+/// Each replaces only QueryLoL's set for its champion (see merge_item_sets).
+pub async fn write_item_sets(
+    creds: &LcuCredentials,
+    summoner_id: i64,
+    new_sets: Vec<(i64, serde_json::Value)>,
+) -> Result<usize, String> {
     let client = lcu_client();
     let url = lcu_url(creds, &format!("/lol-item-sets/v1/item-sets/{}/sets", summoner_id));
 
@@ -622,31 +660,17 @@ pub async fn apply_item_set(
         .json()
         .await
         .map_err(|e| format!("Failed to parse item sets: {}", e))?;
-    let existing = match current.get("itemSets") {
+    let mut sets = match current.get("itemSets") {
         Some(serde_json::Value::Array(a)) => a.clone(),
         None | Some(serde_json::Value::Null) => vec![],
         Some(_) => return Err("Unexpected item set format; not overwriting".to_string()),
     };
-    let kept_own = existing.iter()
-        .filter(|s| !is_our_item_set(s))
-        .count();
+    let kept_own = sets.iter().filter(|s| !is_our_item_set(s)).count();
 
-    let item_set = serde_json::json!({
-        "uid": item_set_uid(champion_id),
-        "title": item_set_title(build, champion_name(creds, champion_id).await.as_deref()),
-        "type": "custom",
-        "map": "SR",
-        "mode": "any",
-        "priority": true,
-        "sortrank": 0,
-        "startedFrom": "blank",
-        "blocks": item_set_blocks(build, alts),
-        "associatedChampions": [champion_id],
-        "associatedMaps": [11],
-        "preferredItemSlots": [],
-    });
-
-    let sets = merge_item_sets(existing, item_set, champion_id);
+    let count = new_sets.len();
+    for (champion_id, set) in new_sets {
+        sets = merge_item_sets(sets, set, champion_id);
+    }
     if !current.is_object() {
         current = serde_json::json!({});
     }
@@ -662,11 +686,24 @@ pub async fn apply_item_set(
         .map_err(|e| format!("Failed to apply item set: {}", e))?;
 
     if resp.status().is_success() {
-        info!("Item set applied for champion {} ({} of the player's own sets kept)", champion_id, kept_own);
-        Ok(())
+        info!("{} item set(s) written ({} of the player's own sets kept)", count, kept_own);
+        Ok(count)
     } else {
         Err(format!("Failed to apply item set: {}", resp.status()))
     }
+}
+
+pub async fn apply_item_set(
+    creds: &LcuCredentials,
+    summoner_id: i64,
+    champion_id: i64,
+    build: &ChampionBuild,
+    alts: Option<&BuildAlternatives>,
+    team: Option<&TeamItems>,
+) -> Result<(), String> {
+    let name = champion_name(creds, champion_id).await;
+    let set = build_item_set(champion_id, name.as_deref(), build, alts, team);
+    write_item_sets(creds, summoner_id, vec![(champion_id, set)]).await.map(|_| ())
 }
 
 pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameStats, String> {
@@ -2806,7 +2843,7 @@ mod item_set_tests {
     #[test]
     fn blocks_include_stats_alternatives_and_situational() {
         let a = alts();
-        let blocks = item_set_blocks(&build(), Some(&a));
+        let blocks = item_set_blocks(&build(), Some(&a), None);
         let core = block(&blocks, "Core Build").unwrap();
         assert_eq!(core["type"], "Core Build · 52.1% WR · 18% PR");
         assert_eq!(ids(core), vec![6672, 3031, 3036]);
@@ -2819,8 +2856,33 @@ mod item_set_tests {
     }
 
     #[test]
+    fn team_block_sits_under_the_core() {
+        let a = alts();
+        let team = TeamItems { label: "Magic Resist, Antiheal".into(), items: vec![3111, 4401, 3111, 3165] };
+        let blocks = item_set_blocks(&build(), Some(&a), Some(&team));
+        let names: Vec<&str> = blocks.iter().map(|b| b["type"].as_str().unwrap()).collect();
+        let core = names.iter().position(|n| n.starts_with("Core Build")).unwrap();
+        assert_eq!(names[core + 1], "Vs this team: Magic Resist, Antiheal");
+        assert_eq!(ids(&blocks[core + 1]), vec![3111, 4401, 3165]);
+        let empty = TeamItems { label: "x".into(), items: vec![] };
+        assert!(block(&item_set_blocks(&build(), Some(&a), Some(&empty)), "Vs this team").is_none());
+    }
+
+    #[test]
+    fn several_sets_merge_one_per_champion() {
+        let existing = vec![json!({"title": "Mine", "uid": "u1", "associatedChampions": [103]})];
+        let a = build_item_set(103, Some("Ahri"), &build(), None, None);
+        let b = build_item_set(222, Some("Jinx"), &build(), None, None);
+        let mut sets = merge_item_sets(existing, a.clone(), 103);
+        sets = merge_item_sets(sets, b, 222);
+        sets = merge_item_sets(sets, a, 103); // written again: replaced, not added
+        let titles: Vec<&str> = sets.iter().map(|s| s["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, vec!["QL: Ahri", "QL: Jinx", "Mine"]);
+    }
+
+    #[test]
     fn blocks_without_alternatives_still_work() {
-        let blocks = item_set_blocks(&build(), None);
+        let blocks = item_set_blocks(&build(), None, None);
         let names: Vec<&str> = blocks.iter().map(|b| b["type"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["Starter Items", "Boots (first = most played)", "Core Build", "Consumables & Wards"]);
     }

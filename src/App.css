@@ -56,6 +56,8 @@
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 :root.is-overlay, :root.is-overlay body { background: transparent; }
+/* The scaled overlay must not make the window scroll while it is resized. */
+:root.is-overlay, :root.is-overlay body { overflow: hidden; }
 
 /* Hide native scrollbar */
 ::-webkit-scrollbar { width: 6px; }
@@ -1511,7 +1513,7 @@
   display: flex; flex-direction: column; gap: 8px; width: 340px; box-sizing: border-box;
 }
 .ov-card {
-  background: rgba(10, 14, 19, 0.9); border: 1px solid rgba(232, 228, 222, 0.1);
+  background: rgba(10, 14, 19, var(--ov-alpha, 0.9)); border: 1px solid rgba(232, 228, 222, 0.1);
   border-radius: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
@@ -1594,6 +1596,9 @@
 .pool-score-good { color: var(--positive); }
 .pool-score-bad { color: var(--negative); }
 .pool-score-neutral { color: var(--text-muted); }
+.pool-itemsets { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 2px; }
+.pool-itemsets-status { font-size: 12px; color: var(--positive); }
+.pool-itemsets-status.is-error { color: var(--negative); }
 .pool-rule { margin: 0; font-size: 11px; line-height: 1.45; color: var(--text-muted); }
 
 /* ==== Tilt Gate ==== */

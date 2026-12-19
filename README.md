@@ -1,6 +1,45 @@
 # QueryLoL Desktop
 
-> **Fork** of [ishtartec/query-lol-desktop](https://github.com/ishtartec/query-lol-desktop) with richer item sets that no longer delete your own. The in-app updater is disabled, since it would install upstream's build over this one.
+> **Fork** of [ishtartec/query-lol-desktop](https://github.com/ishtartec/query-lol-desktop) (forked from v0.28.0). Every change made in this fork is listed below; the rest of this README describes the app as a whole.
+
+## Changes in this fork
+
+### Item sets
+- **Your own item sets are kept.** The original wrote its set with a request that replaces the account's whole item set list, so every apply deleted all the item sets you had made yourself. The fork reads the list first, replaces only its own set for that champion, and writes nothing if the read fails.
+- **One set per champion.** Each champion gets its own set with a stable ID, so sets for other champions stay. Sets written by earlier versions are recognised and replaced, not duplicated.
+- **Skill order in the title.** The set is named after the champion and the skill order, e.g. `QL: Ahri · Q > E > W · Q-E-W` (max order, then levels 1-3), so it shows in the in-game shop.
+- **Shown first in the shop.** The set is ranked above your other sets (priority, highest sort rank, first in the list).
+- **Richer blocks**, in this order:
+  - Starter items, with win and pick rate
+  - Boots, most played first, plus the other popular boots
+  - Core build, with win and pick rate
+  - **Vs this team**: once three or more enemies are picked in champ select, items against the enemy team (antiheal, magic resist, armor, anti-shield; the same analysis as the Threats panel, only items the champion actually builds, at most 6)
+  - Up to two alternative core builds, with win and pick rate
+  - Situational items from the champion's own item pool (top 8 by pick rate, at least 2 %)
+  - Consumables and wards
+- **Item sets for your champion pool.** A button in the lobby's Champion pool panel writes item sets for your 8 most played champions on that role ahead of time, in one write, so they are there even when the app is not running.
+
+### Rune pages
+- **Named after your champion**: `QL: Ahri`, or `QL: Ahri vs Sylas` when the runes were adjusted to your lane opponent.
+- **Your own rune page is no longer deleted.** The original deleted the first editable page on the account before writing its own. The fork replaces its own earlier page, does nothing to yours while a page slot is free, and only deletes one of yours when every slot is full.
+
+### In-game overlay (hold TAB)
+All of these are shown only while TAB is held; nothing pops up on its own.
+- **Skill per level.** Each row of the level plan shows the skill to level at that level, and the header shows the max order (`Q > E > W`). Without a level plan (e.g. ARAM) a one-row skill strip from your current level is shown instead.
+- **Your matchup note.** The note you wrote for this matchup in champ select, with the opponent's icon (up to two lines).
+- **Goal progress.** Your own stat now against your per-game goal, green when on track and red when not (deaths, CS/min, vision/min or kill participation; damage share is not in the live data).
+- **Nothing is cut off.** The overlay window resizes to its content, and the bottom corners use the window's real size (the original assumed 260 px, so part of the overlay ended up below the screen).
+- **Size and background.** Overlay size 80-130 % and card background 50-100 % in Settings, saved between sessions.
+
+### Build and release
+- **Update check disabled.** The in-app updater points at the original's releases and would install its build over this one.
+- **No updater artifacts.** The build no longer needs the original's private signing key, so GitHub Actions builds the fork as is.
+- **Version 0.28.1**, so the fork's installer is told apart from the original's 0.28.0.
+- **Unit tests** for the item set and rune page logic (`cd src-tauri && cargo test item_set`).
+
+Armor and magic resist rune shards against the lane opponent were considered and left out: those shards were removed from the game in patch 14.2.
+
+---
 
 A desktop companion app for League of Legends that auto-configures optimal builds, provides counter-based pick/ban suggestions, real-time in-game tracking, and post-game analysis — all in real time.
 
@@ -62,19 +101,13 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - **Auto-apply runes** — writes a full rune page (primary tree, secondary tree, stat shards)
 - **Auto-apply summoner spells** — sets the recommended spell pair
 - **Rune page name** — the page is named after your champion (`QL: Ahri`), and `QL: Ahri vs Sylas` when its runes were adjusted to your lane opponent. Before writing it the app replaces its own earlier page, and only deletes one of yours when every page slot is full
-- **Auto-apply item sets** — writes one item set per champion, titled with the champion, the skill priority and the first three levels (e.g. `QL: Ahri · Q > E > W · Q-E-W`, so it shows in the in-game shop): starter items, boots (most played first), core build with win and pick rate, up to two alternative cores, situational items from the champion's own item pool, and consumables & wards. The set is ranked to show first in the shop. Your own item sets are kept: the app reads the account's sets first and only replaces its own set for that champion (recognised by the uid it gives its sets, not by title), and writes nothing if that read fails
+- **Auto-apply item sets** — writes one item set per champion, titled with the champion, the skill priority and the first three levels (e.g. `QL: Ahri · Q > E > W · Q-E-W`, so it shows in the in-game shop): starter items, boots (most played first), core build with win and pick rate, items vs the enemy team (once three enemies are picked), up to two alternative cores, situational items from the champion's own item pool, and consumables & wards. The set is ranked to show first in the shop. Your own item sets are kept: the app reads the account's sets first and only replaces its own set for that champion (recognised by the uid it gives its sets, not by title), and writes nothing if that read fails
 - **Alternative builds** — up to 3 options per category (runes, spells, items) with win rate and pick rate, switchable via tabs
 - **Matchup-adjusted build** — OP.GG's default build is an average over every game against every opponent. Once your lane opponent is known, QueryLoL also fetches the build filtered to that exact matchup and adjusts boots, starter, keystone and core items where players clearly build differently. Malphite into Sylas swaps Sunfire Aegis for Hollow Radiance (picked in 3% of all Malphite games but 73% against Sylas) and Plated Steelcaps for Mercury's Treads. A "vs" card lists each shift with both shares, and auto-apply re-applies the adjusted build. A change needs a shift of at least 10 points that is also well outside sampling noise, on matchups with 500+ games, because the matchup's most-played build often flips by chance. Top, jungle and mid only: across 48 measured matchups, bot-lane builds did not change with the lane opponent
 - **Skill order** — color-coded priority (Q/W/E/R) plus the full level-by-level order for levels 1-15, with evolution badges on the levels where champions like Kha'Zix pick one
 - **Ability details** — hover any skill pip for that ability's in-game preview clip, name, description, and per-rank cooldown / cost / range
 - **Item & rune tooltips** — hover any icon to see name, description, and gold cost
 - Manual "Apply" button when auto-apply is disabled
-
-### In-Game Overlay additions (fork)
-Shown only while you hold TAB, nothing pops up on its own:
-- **Skill order** — the level 1-18 order with your current level marked and the max order (e.g. `Q > E > W`)
-- **Your matchup note** — the note you wrote for this matchup in champ select
-- **Goal progress** — your own stat now against your per-game goal (deaths, CS/min, vision/min or KP)
 
 ### Champion Select — Drafting Intelligence
 - **Pick recommendations** — scrollable carousel of suggested champions scored 0-100, factoring in enemy counters, ally synergies, and meta strength

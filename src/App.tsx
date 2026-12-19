@@ -391,6 +391,11 @@ interface AppState {
   matchup: MatchupAdjustment | null;
   game_goal: GameGoal | null;
   goal_history: GoalOutcome[];
+  /** Items against the enemy team written into the item set (fork). */
+  team_items?: { label: string; items: number[] } | null;
+  /** Overlay size (1 = 100 %) and card background opacity (fork). */
+  overlay_scale?: number;
+  overlay_opacity?: number;
 }
 
 // --- Constants ---
@@ -2581,6 +2586,12 @@ const OVERLAY_POSITIONS = [
   { value: "center", label: "Center" }, { value: "off", label: "Off" },
 ];
 
+const OVERLAY_SCALES = [80, 90, 100, 110, 120, 130].map(v => ({ value: String(v), label: `${v}%` }));
+const OVERLAY_OPACITIES = [
+  { value: "50", label: "50% (see-through)" }, { value: "70", label: "70%" },
+  { value: "90", label: "90% (default)" }, { value: "100", label: "100% (solid)" },
+];
+
 /** Settings live behind the gear instead of a toolbar row on every screen. */
 function SettingsMenu({ state, overlayPos, onOverlayPos }: {
   state: AppState; overlayPos: string; onOverlayPos: (p: string) => void;
@@ -2622,6 +2633,18 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
               <Select label="Overlay position" value={overlayPos} options={OVERLAY_POSITIONS}
                 onChange={(position) => { onOverlayPos(position); set("set_overlay_position", { position }); }} />
             </div>
+            <div className="settings-row">
+              <span className="settings-row-label">Overlay size</span>
+              <Select label="Overlay size" value={String(Math.round((state.overlay_scale ?? 1) * 100))}
+                options={OVERLAY_SCALES}
+                onChange={(v) => set("set_overlay_style", { scale: Number(v) / 100, opacity: state.overlay_opacity ?? 0.9 })} />
+            </div>
+            <div className="settings-row">
+              <span className="settings-row-label">Overlay background</span>
+              <Select label="Overlay background" value={String(Math.round((state.overlay_opacity ?? 0.9) * 100))}
+                options={OVERLAY_OPACITIES}
+                onChange={(v) => set("set_overlay_style", { scale: state.overlay_scale ?? 1, opacity: Number(v) / 100 })} />
+            </div>
           </div>
           {state.recording_supported && (
             <div className="settings-group">
@@ -2652,7 +2675,7 @@ function App() {
     match_history: [], live_game: null, post_game: null,
     game_mode: "classic", aram_bench: [], recommendations: [], ban_phase_active: false,
     auto_apply: true, tts_enabled: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
-    game_goal: null, goal_history: [],
+    game_goal: null, goal_history: [], team_items: null, overlay_scale: 1, overlay_opacity: 0.9,
   });
   const [runesLoaded, setRunesLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -2682,6 +2705,35 @@ function App() {
   // Practice Tool games are logged as losses with no opponent; they are not
   // games for any statistic (they produced a fake 3-loss streak).
   const playedHistory = useMemo(() => state.match_history.filter(m => !isPractice(m)), [state.match_history]);
+
+  // Items against the enemy team for the item set: the Threats panel's
+  // analysis, sent to the backend once at least three enemies are known and
+  // again whenever it changes. The backend writes it into the item set when
+  // auto-apply is on. Champ select only, nothing in game.
+  const teamSent = useRef("");
+  // The backend clears it on a new champ select or champion: send again then.
+  const teamCleared = state.team_items == null;
+  useEffect(() => { if (teamCleared) teamSent.current = ""; }, [teamCleared]);
+  const enemyKey = (state.draft?.enemies ?? []).map(e => e.champion_id).filter(id => id > 0).sort((a, b) => a - b).join(",");
+  const poolSize = state.build_alternatives?.item_pool?.length ?? 0;
+  useEffect(() => {
+    if (state.status !== "champ_select" || !state.champion_id || poolSize === 0) return;
+    const ids = enemyKey ? enemyKey.split(",").map(Number) : [];
+    if (ids.length < 3) return;
+    const timer = window.setTimeout(() => {
+      const recs = analyzeEnemyComp(ids, state.build_alternatives?.item_pool)
+        .sort((a, b) => (a.priority === "high" ? 0 : 1) - (b.priority === "high" ? 0 : 1));
+      const items: number[] = [];
+      for (const r of recs) for (const it of r.items) if (!items.includes(it.id)) items.push(it.id);
+      const top = items.slice(0, 6);
+      const label = recs.filter(r => r.items.some(it => top.includes(it.id))).map(r => r.category).join(", ");
+      const key = `${state.champion_id}|${label}|${top.join(",")}`;
+      if (key === teamSent.current) return;
+      teamSent.current = key;
+      invoke("set_team_items", { label, items: top }).catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [state.status, state.champion_id, enemyKey, poolSize, teamCleared]);
 
   useEffect(() => {
     invoke<AppState>("get_state").then(setState);
@@ -3438,6 +3490,32 @@ const POOL_GROUPS: { verdict: Exclude<PoolVerdict, null>; title: string; hint: (
   { verdict: "drop", title: "Consider dropping", hint: role => `Below your ${role} average so far. Review a replay, or bench it while you climb.` },
 ];
 
+/** Writes item sets for your most played champions on the role ahead of time
+ *  (fork), so they are in the client even when QueryLoL is not running. */
+function PoolItemSetsButton({ role, champs }: { role: RoleKey; champs: number[] }) {
+  const [status, setStatus] = useState<{ kind: "idle" | "busy" | "done" | "error"; text?: string }>({ kind: "idle" });
+  if (champs.length === 0) return null;
+  const run = async () => {
+    setStatus({ kind: "busy" });
+    try {
+      const n = await invoke<number>("write_pool_item_sets", {
+        champions: champs.map(id => ({ champion_id: id, position: role })),
+      });
+      setStatus({ kind: "done", text: `Item sets written for ${n} champion${n === 1 ? "" : "s"}` });
+    } catch (e) {
+      setStatus({ kind: "error", text: String(e) });
+    }
+  };
+  return (
+    <div className="pool-itemsets">
+      <button type="button" className="q-btn q-btn-secondary" disabled={status.kind === "busy"} onClick={run}>
+        {status.kind === "busy" ? "Writing item sets…" : `Write item sets for top ${champs.length} ${titleCase(roleName(role))}`}
+      </button>
+      {status.text && <span className={`pool-itemsets-status ${status.kind === "error" ? "is-error" : ""}`}>{status.text}</span>}
+    </div>
+  );
+}
+
 /** Lobby panel: which of your own champions to play more, keep practising or
  *  bench, per main role, judged against your own average on that role. */
 function ChampionPool({ history }: { history: MatchHistoryEntry[] }) {
@@ -3511,6 +3589,7 @@ function ChampionPool({ history }: { history: MatchHistoryEntry[] }) {
           </div>
         )}
       </div>
+      <PoolItemSetsButton role={pool.role} champs={pool.champs.slice(0, 8).map(c => c.id)} />
       <p className="pool-rule">
         {groups.length > 0 && unrated.length > 0 && <>{unrated.length} more {unrated.length === 1 ? "champion" : "champions"} without a verdict. </>}
         Compared with your own {role} average ({poolMetrics(pool.role).map(m => m.label).join(", ")}; each capped at ±50% per game).
@@ -6449,22 +6528,29 @@ function OverlayApp() {
   // Fit the overlay window to its content, so nothing is cut off at the
   // bottom whatever cards are showing.
   const ovRootRef = useRef<HTMLDivElement | null>(null);
+  const ovScale = Math.min(1.5, Math.max(0.6, state?.overlay_scale ?? 1));
+  const ovOpacity = Math.min(1, Math.max(0.3, state?.overlay_opacity ?? 0.9));
   useEffect(() => {
     const el = ovRootRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    let last = 0;
+    let last = "";
     const fit = () => {
-      // + room for the cards' drop shadow below the last card
-      const h = Math.ceil(el.getBoundingClientRect().height) + 28;
-      if (Math.abs(h - last) < 2) return;
-      last = h;
-      invoke("fit_overlay", { height: h }).catch(() => {});
+      // The rect includes the scale transform. + room for the cards' drop
+      // shadow below the last card.
+      const r = el.getBoundingClientRect();
+      const h = Math.ceil(r.height) + Math.ceil(28 * ovScale);
+      const w = Math.ceil(r.width);
+      const key = `${w}x${h}`;
+      if (key === last) return;
+      last = key;
+      invoke("fit_overlay", { height: h, width: w }).catch(() => {});
     };
     const ro = new ResizeObserver(fit);
     ro.observe(el);
     fit();
     return () => ro.disconnect();
-  }, [!!state?.live_game]);
+  }, [!!state?.live_game, ovScale]);
+  const ovStyle = { transform: ovScale !== 1 ? `scale(${ovScale})` : undefined, transformOrigin: "top left", ["--ov-alpha" as string]: String(ovOpacity) } as React.CSSProperties;
 
   // Matchup notes are written in the main window (champ select); reload them
   // each time a game starts so a note saved just before loading shows up.
@@ -6475,7 +6561,7 @@ function OverlayApp() {
     invoke<Record<string, string>>("get_matchup_notes").then(setOvNotes).catch(() => {});
   }, [inGame]);
 
-  if (!state || !state.live_game) return <div className="overlay" ref={ovRootRef}><span style={{ color: "var(--text-muted)", fontSize: 11 }}>Waiting for game data...</span></div>;
+  if (!state || !state.live_game) return <div className="overlay" ref={ovRootRef} style={ovStyle}><span style={{ color: "var(--text-muted)", fontSize: 11 }}>Waiting for game data...</span></div>;
   const game = state.live_game;
   const ld = game.live_data;
   const allyKills = game.allies.reduce((s, p) => s + (p.live?.kills ?? 0), 0);
@@ -6656,7 +6742,7 @@ function OverlayApp() {
   })();
 
   return (
-    <div className="overlay" ref={ovRootRef}>
+    <div className="overlay" ref={ovRootRef} style={ovStyle}>
       {/* Header: ally kills + game time + gold diff + enemy kills */}
       <div className="ov-card ov-header">
         <span className="ov-score ov-score-ally">{allyKills}<span className="ov-score-label">kills</span></span>

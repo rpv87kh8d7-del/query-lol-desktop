@@ -25,6 +25,8 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
     cfg.record_games = s.record_games;
     cfg.match_found_notify = s.match_found_notify;
     cfg.flash_key = s.flash_key.clone();
+    cfg.overlay_scale = s.overlay_scale;
+    cfg.overlay_opacity = s.overlay_opacity;
     if let Some(puuid) = s.summoner_puuid.as_deref() {
         cfg.set_lp_history(puuid, s.lp_history.clone());
         cfg.set_goals(puuid, s.game_goal.clone(), s.goal_history.clone());
@@ -520,7 +522,7 @@ async fn refresh_matchup(
         (base.build.clone(), None)
     };
 
-    let (old, auto_apply, summoner_id, alts, adjusted_vs) = {
+    let (old, auto_apply, summoner_id, alts, adjusted_vs, team) = {
         let mut s = state.lock().await;
         if s.champion_id != Some(base.champion_id) {
             return;
@@ -531,7 +533,7 @@ async fn refresh_matchup(
         s.matchup = matchup;
         orient_build_spells(&mut s);
         let _ = app_handle.emit("app-state-changed", s.clone());
-        (old, s.auto_apply, s.summoner_id, s.build_alternatives.clone(), adjusted_vs)
+        (old, s.auto_apply, s.summoner_id, s.build_alternatives.clone(), adjusted_vs, s.team_items.clone())
     };
 
     if !auto_apply {
@@ -551,7 +553,7 @@ async fn refresh_matchup(
     }
     if items_changed {
         if let Some(sid) = summoner_id {
-            if let Err(e) = lcu::apply_item_set(creds, sid, base.champion_id, &build, alts.as_ref()).await {
+            if let Err(e) = lcu::apply_item_set(creds, sid, base.champion_id, &build, alts.as_ref(), team.as_ref()).await {
                 log::warn!("Failed to apply matchup items: {}", e);
             }
         }
@@ -605,6 +607,7 @@ async fn poll_loop(
                 s.champion_id = None;
                 s.build = None;
                 s.build_alternatives = None;
+                s.team_items = None;
                 s.matchup = None;
                 s.counters.clear();
                 s.draft = None;
@@ -728,6 +731,7 @@ async fn poll_loop(
                     s.champion_id = None;
                     s.build = None;
                     s.build_alternatives = None;
+                    s.team_items = None;
                     s.matchup = None;
                     s.counters.clear();
                     let _ = app_handle.emit("app-state-changed", s.clone());
@@ -805,6 +809,7 @@ async fn poll_loop(
                     s.assigned_position = Some(position.clone());
                     s.build = None;
                 s.build_alternatives = None;
+                s.team_items = None;
                 s.matchup = None;
                 s.counters.clear();
                     let _ = app_handle.emit("app-state-changed", s.clone());
@@ -828,7 +833,7 @@ async fn poll_loop(
                             counter_games: result.counter_games,
                         });
                         matchup_key = None;
-                        let (build, alts) = {
+                        let (build, alts, team) = {
                             let mut s = state.lock().await;
                             s.build = Some(result.build);
                             s.build_alternatives = Some(result.alternatives);
@@ -838,7 +843,7 @@ async fn poll_loop(
                                 .map(|(k, v)| (k.to_string(), *v))
                                 .collect();
                             let _ = app_handle.emit("app-state-changed", s.clone());
-                            (s.build.clone().unwrap(), s.build_alternatives.clone())
+                            (s.build.clone().unwrap(), s.build_alternatives.clone(), s.team_items.clone())
                         };
 
                         if auto_apply {
@@ -854,7 +859,7 @@ async fn poll_loop(
                                 }
                             }
                             if let Some(sid) = summoner_id {
-                                if let Err(e) = lcu::apply_item_set(&creds, sid, champion_id, &build, alts.as_ref()).await {
+                                if let Err(e) = lcu::apply_item_set(&creds, sid, champion_id, &build, alts.as_ref(), team.as_ref()).await {
                                     log::warn!("Failed to apply items: {}", e);
                                 }
                             }
@@ -997,6 +1002,7 @@ async fn poll_loop(
                         s.champion_id = None;
                         s.build = None;
                         s.build_alternatives = None;
+                        s.team_items = None;
                         s.matchup = None;
                         s.counters.clear();
                         s.draft = None;
@@ -1130,6 +1136,7 @@ async fn poll_loop(
                         s.champion_id = None;
                         s.build = None;
                 s.build_alternatives = None;
+                s.team_items = None;
                 s.matchup = None;
                 s.counters.clear();
                         s.draft = None;
@@ -1177,6 +1184,7 @@ async fn poll_loop(
                 s.assigned_position = None;
                 s.build = None;
                 s.build_alternatives = None;
+                s.team_items = None;
                 s.matchup = None;
                 s.counters.clear();
                 s.draft = None;
@@ -1244,7 +1252,7 @@ async fn apply_build_now(state: tauri::State<'_, SharedState>) -> Result<(), Str
             lcu::apply_summoner_spells(&creds, s1, s2).await?;
         }
         if let (Some(sid), Some(cid)) = (s.summoner_id, s.champion_id) {
-            lcu::apply_item_set(&creds, sid, cid, build, s.build_alternatives.as_ref()).await?;
+            lcu::apply_item_set(&creds, sid, cid, build, s.build_alternatives.as_ref(), s.team_items.as_ref()).await?;
         }
         Ok(())
     } else {
@@ -1290,6 +1298,7 @@ async fn select_build_option(
         let summoner_id = s.summoner_id;
         let champion_id = s.champion_id;
         let alts = s.build_alternatives.clone();
+        let team = s.team_items.clone();
         drop(s);
 
         if let Some(ref runes) = build.runes {
@@ -1305,7 +1314,7 @@ async fn select_build_option(
         }
         if category == "items" {
             if let (Some(sid), Some(cid)) = (summoner_id, champion_id) {
-                let _ = lcu::apply_item_set(&creds, sid, cid, &build, alts.as_ref()).await;
+                let _ = lcu::apply_item_set(&creds, sid, cid, &build, alts.as_ref(), team.as_ref()).await;
             }
         }
     }
@@ -1546,6 +1555,101 @@ async fn back_to_lobby(
     Ok(())
 }
 
+fn clamp_overlay_scale(v: f64) -> f64 {
+    if v.is_finite() { v.clamp(0.6, 1.5) } else { 1.0 }
+}
+
+fn clamp_overlay_opacity(v: f64) -> f64 {
+    if v.is_finite() { v.clamp(0.3, 1.0) } else { 0.9 }
+}
+
+/// Overlay size and card background opacity, saved with the other settings.
+#[tauri::command]
+async fn set_overlay_style(
+    scale: f64,
+    opacity: f64,
+    state: tauri::State<'_, SharedState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    let mut s = state.lock().await;
+    s.overlay_scale = clamp_overlay_scale(scale);
+    s.overlay_opacity = clamp_overlay_opacity(opacity);
+    save_config(&app_handle, &s);
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    Ok(())
+}
+
+/// Items against the enemy team, computed in champ select by the frontend
+/// (the Threats panel's analysis). Stored for every later item set write and,
+/// with auto-apply on, written into the current item set right away.
+#[tauri::command]
+async fn set_team_items(
+    label: String,
+    items: Vec<i64>,
+    state: tauri::State<'_, SharedState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    let team = if items.is_empty() { None } else { Some(models::TeamItems { label, items }) };
+    let (summoner_id, champion_id, build, alts) = {
+        let mut s = state.lock().await;
+        if s.team_items == team {
+            return Ok(());
+        }
+        s.team_items = team.clone();
+        let _ = app_handle.emit("app-state-changed", s.clone());
+        if !s.auto_apply {
+            return Ok(());
+        }
+        (s.summoner_id, s.champion_id, s.build.clone(), s.build_alternatives.clone())
+    };
+    let (Some(sid), Some(cid), Some(build)) = (summoner_id, champion_id, build) else { return Ok(()) };
+    let creds = lcu::read_lockfile().ok_or("League client not found")?;
+    lcu::apply_item_set(&creds, sid, cid, &build, alts.as_ref(), team.as_ref()).await
+}
+
+#[derive(serde::Deserialize)]
+struct PoolChampion {
+    champion_id: i64,
+    /// Match-history position: TOP / JUNGLE / MIDDLE / BOTTOM / UTILITY.
+    position: String,
+}
+
+/// Write item sets for several champions ahead of time (the lobby's champion
+/// pool), so they are there even when QueryLoL is not running in champ select.
+/// One OP.GG request per champion, then a single item set write.
+#[tauri::command]
+async fn write_pool_item_sets(
+    champions: Vec<PoolChampion>,
+    state: tauri::State<'_, SharedState>,
+) -> Result<usize, String> {
+    let (summoner_id, region) = {
+        let s = state.lock().await;
+        (s.summoner_id, s.region.clone())
+    };
+    let sid = summoner_id.ok_or("Not connected to the League client")?;
+    let creds = lcu::read_lockfile().ok_or("League client not found")?;
+    let mut sets = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for c in champions.into_iter().take(10) {
+        if c.champion_id <= 0 || !seen.insert(c.champion_id) {
+            continue;
+        }
+        let pos = map_position(&c.position.to_lowercase());
+        match opgg::fetch_champion_data(&region, c.champion_id, pos).await {
+            Ok(result) => {
+                let name = lcu::champion_name(&creds, c.champion_id).await;
+                let set = lcu::build_item_set(c.champion_id, name.as_deref(), &result.build, Some(&result.alternatives), None);
+                sets.push((c.champion_id, set));
+            }
+            Err(e) => log::warn!("Pool item set for {} skipped: {}", c.champion_id, e),
+        }
+    }
+    if sets.is_empty() {
+        return Err("No builds could be fetched from OP.GG".to_string());
+    }
+    lcu::write_item_sets(&creds, sid, sets).await
+}
+
 /// Overlay width in logical pixels (matches `.overlay` in App.css).
 const OVERLAY_WIDTH: f64 = 340.0;
 
@@ -1600,6 +1704,7 @@ async fn set_overlay_position(
 #[tauri::command]
 async fn fit_overlay(
     height: f64,
+    width: Option<f64>,
     state: tauri::State<'_, SharedState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
@@ -1609,11 +1714,14 @@ async fn fit_overlay(
         .map(|m| m.size().height as f64 / scale - 20.0)
         .unwrap_or(1040.0);
     let h = height.clamp(120.0, max_h.max(120.0)).ceil();
-    let current = window.inner_size().map(|s| s.height as f64 / scale).unwrap_or(0.0);
-    if (current - h).abs() < 2.0 {
+    let w = width.unwrap_or(OVERLAY_WIDTH).clamp(200.0, 720.0).ceil();
+    let (cur_w, cur_h) = window.inner_size()
+        .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
+        .unwrap_or((0.0, 0.0));
+    if (cur_h - h).abs() < 2.0 && (cur_w - w).abs() < 2.0 {
         return Ok(());
     }
-    window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(OVERLAY_WIDTH, h)))
+    window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w, h)))
         .map_err(|e| format!("Failed to resize overlay: {}", e))?;
     let position = state.lock().await.overlay_position.clone();
     if position != "off" {
@@ -1713,6 +1821,9 @@ pub fn run() {
             swap_aram_bench,
             set_overlay_position,
             fit_overlay,
+            set_overlay_style,
+            set_team_items,
+            write_pool_item_sets,
             set_tts_enabled,
             set_match_found_notify,
             set_flash_key,
@@ -1747,6 +1858,8 @@ pub fn run() {
                 s.match_found_notify = cfg.match_found_notify;
                 s.recording_permission = recorder::has_permission();
                 s.flash_key = cfg.flash_key;
+                s.overlay_scale = clamp_overlay_scale(cfg.overlay_scale);
+                s.overlay_opacity = clamp_overlay_opacity(cfg.overlay_opacity);
                 // lp_history stays empty until the watcher learns the active
                 // puuid; at that point we hydrate from the right bucket.
                 s.lp_history = vec![];

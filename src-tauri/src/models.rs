@@ -121,6 +121,12 @@ pub struct AppState {
     /// the current account (hydrated with `lp_history`).
     pub game_goal: Option<crate::config::GameGoal>,
     pub goal_history: Vec<crate::config::GoalOutcome>,
+    /// Items against the enemy team for the item set; reset when the
+    /// champion changes.
+    pub team_items: Option<TeamItems>,
+    /// Overlay size (1.0 = 100 %) and card background opacity.
+    pub overlay_scale: f64,
+    pub overlay_opacity: f64,
 }
 
 // --- Post-game stats ---
@@ -274,6 +280,9 @@ impl Default for AppState {
             matchup: None,
             game_goal: None,
             goal_history: vec![],
+            team_items: None,
+            overlay_scale: 1.0,
+            overlay_opacity: 0.9,
         }
     }
 }
@@ -625,6 +634,17 @@ pub struct BuildProfile {
 pub struct CategoryShares {
     pub shares: std::collections::HashMap<i64, f64>,
     pub games: i64,
+}
+
+// --- Item set block for the enemy team (fork) ---
+
+/// Items picked in champ select against the whole enemy team (the same
+/// analysis as the Threats panel), written as an extra item set block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamItems {
+    /// What they answer, e.g. "Magic Resist, Antiheal".
+    pub label: String,
+    pub items: Vec<i64>,
 }
 
 // --- LCU rune page ---

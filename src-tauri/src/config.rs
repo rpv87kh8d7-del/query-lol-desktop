@@ -24,6 +24,10 @@ pub struct UserConfig {
     pub match_found_notify: bool,
     #[serde(default = "default_flash_key")]
     pub flash_key: String,
+    #[serde(default = "default_overlay_scale")]
+    pub overlay_scale: f64,
+    #[serde(default = "default_overlay_opacity")]
+    pub overlay_opacity: f64,
 
     #[serde(default)]
     pub accounts: HashMap<String, AccountState>,
@@ -92,6 +96,8 @@ pub struct LpEntry {
 fn default_region() -> String { "euw".to_string() }
 fn default_true() -> bool { true }
 fn default_flash_key() -> String { "auto".to_string() }
+fn default_overlay_scale() -> f64 { 1.0 }
+fn default_overlay_opacity() -> f64 { 0.9 }
 
 impl UserConfig {
     /// Returns the LP history for a given puuid (empty if unknown).
