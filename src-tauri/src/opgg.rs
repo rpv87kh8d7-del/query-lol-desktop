@@ -275,9 +275,9 @@ pub async fn fetch_champion_data(
         }
     }).collect();
 
-    let item_pool: Vec<PoolItem> = data.data.last_items.iter().map(|r| (&r.ids, r.pick_rate))
-        .chain(data.data.boots.iter().map(|r| (&r.ids, r.pick_rate)))
-        .filter_map(|(ids, pick_rate)| ids.first().map(|&id| PoolItem { id, pick_rate }))
+    let item_pool: Vec<PoolItem> = data.data.last_items.iter().map(|r| (&r.ids, r.pick_rate, false))
+        .chain(data.data.boots.iter().map(|r| (&r.ids, r.pick_rate, true)))
+        .filter_map(|(ids, pick_rate, boot)| ids.first().map(|&id| PoolItem { id, pick_rate, boot }))
         .collect();
 
     let alternatives = BuildAlternatives {

@@ -520,7 +520,7 @@ async fn refresh_matchup(
         (base.build.clone(), None)
     };
 
-    let (old, auto_apply, summoner_id) = {
+    let (old, auto_apply, summoner_id, alts) = {
         let mut s = state.lock().await;
         if s.champion_id != Some(base.champion_id) {
             return;
@@ -530,7 +530,7 @@ async fn refresh_matchup(
         s.matchup = matchup;
         orient_build_spells(&mut s);
         let _ = app_handle.emit("app-state-changed", s.clone());
-        (old, s.auto_apply, s.summoner_id)
+        (old, s.auto_apply, s.summoner_id, s.build_alternatives.clone())
     };
 
     if !auto_apply {
@@ -549,7 +549,7 @@ async fn refresh_matchup(
     }
     if items_changed {
         if let Some(sid) = summoner_id {
-            if let Err(e) = lcu::apply_item_set(creds, sid, base.champion_id, &build).await {
+            if let Err(e) = lcu::apply_item_set(creds, sid, base.champion_id, &build, alts.as_ref()).await {
                 log::warn!("Failed to apply matchup items: {}", e);
             }
         }
@@ -812,7 +812,7 @@ async fn poll_loop(
                             counter_games: result.counter_games,
                         });
                         matchup_key = None;
-                        let build = {
+                        let (build, alts) = {
                             let mut s = state.lock().await;
                             s.build = Some(result.build);
                             s.build_alternatives = Some(result.alternatives);
@@ -822,7 +822,7 @@ async fn poll_loop(
                                 .map(|(k, v)| (k.to_string(), *v))
                                 .collect();
                             let _ = app_handle.emit("app-state-changed", s.clone());
-                            s.build.clone().unwrap()
+                            (s.build.clone().unwrap(), s.build_alternatives.clone())
                         };
 
                         if auto_apply {
@@ -837,7 +837,7 @@ async fn poll_loop(
                                 }
                             }
                             if let Some(sid) = summoner_id {
-                                if let Err(e) = lcu::apply_item_set(&creds, sid, champion_id, &build).await {
+                                if let Err(e) = lcu::apply_item_set(&creds, sid, champion_id, &build, alts.as_ref()).await {
                                     log::warn!("Failed to apply items: {}", e);
                                 }
                             }
@@ -1226,7 +1226,7 @@ async fn apply_build_now(state: tauri::State<'_, SharedState>) -> Result<(), Str
             lcu::apply_summoner_spells(&creds, s1, s2).await?;
         }
         if let (Some(sid), Some(cid)) = (s.summoner_id, s.champion_id) {
-            lcu::apply_item_set(&creds, sid, cid, build).await?;
+            lcu::apply_item_set(&creds, sid, cid, build, s.build_alternatives.as_ref()).await?;
         }
         Ok(())
     } else {
@@ -1271,6 +1271,7 @@ async fn select_build_option(
         let build = s.build.clone().unwrap();
         let summoner_id = s.summoner_id;
         let champion_id = s.champion_id;
+        let alts = s.build_alternatives.clone();
         drop(s);
 
         if let Some(ref runes) = build.runes {
@@ -1285,7 +1286,7 @@ async fn select_build_option(
         }
         if category == "items" {
             if let (Some(sid), Some(cid)) = (summoner_id, champion_id) {
-                let _ = lcu::apply_item_set(&creds, sid, cid, &build).await;
+                let _ = lcu::apply_item_set(&creds, sid, cid, &build, alts.as_ref()).await;
             }
         }
     }

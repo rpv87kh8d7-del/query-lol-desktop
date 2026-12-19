@@ -6,6 +6,9 @@ import { useRecordings, RecordingCard, RecordingPlayer, RecordingsLibrary, Recor
 import { listen } from "@tauri-apps/api/event";
 // getCurrentWebviewWindow is used in main.tsx for overlay detection
 import { check } from "@tauri-apps/plugin-updater";
+
+/** False in this fork; see the update check in App. */
+const UPSTREAM_UPDATES = false;
 import { relaunch } from "@tauri-apps/plugin-process";
 import "./App.css";
 import "./champ-select.css";
@@ -2688,10 +2691,13 @@ function App() {
       loadItemData();
     });
     const unlisten = listen<AppState>("app-state-changed", (e) => setState(e.payload));
-    // Check for updates
-    check().then(update => {
-      if (update) setUpdateAvailable({ version: update.version, update });
-    }).catch(() => {});
+    // Update check disabled in this fork: the updater points at upstream's
+    // releases, and installing one would replace the fork's item set changes.
+    if (UPSTREAM_UPDATES) {
+      check().then(update => {
+        if (update) setUpdateAvailable({ version: update.version, update });
+      }).catch(() => {});
+    }
     return () => { unlisten.then(fn => fn()); };
   }, []);
 

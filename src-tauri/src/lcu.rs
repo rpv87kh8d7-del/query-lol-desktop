@@ -328,61 +328,224 @@ pub async fn apply_summoner_spells(creds: &LcuCredentials, spell1: i64, spell2: 
     }
 }
 
+/// Title prefix of every item set QueryLoL writes. Sets with this prefix are
+/// ours to replace; anything else on the account is the player's and is kept.
+const ITEM_SET_PREFIX: &str = "QueryLoL";
+/// Title used by earlier versions, which wrote one set and wiped the rest.
+const LEGACY_ITEM_SET_TITLE: &str = "QueryLoL Recommended";
+
+/// Every boot, tier 1-3, for keeping boots out of the situational block when
+/// OP.GG lists an upgraded boot among finished items.
+const BOOT_IDS: &[i64] = &[
+    1001, 2422, 3005, 3006, 3009, 3010, 3013, 3020, 3047, 3111, 3117, 3158,
+    3168, 3170, 3171, 3172, 3173, 3174, 3175, 3176,
+];
+
+/// Control Ward, Health Potion, Oracle Lens, Farsight Alteration and the
+/// three elixirs: always useful as a reminder, never in OP.GG's build.
+const CONSUMABLE_IDS: &[i64] = &[2055, 2003, 3364, 3363, 2138, 2139, 2140];
+
+const MAX_ALT_CORES: usize = 2;
+const MAX_SITUATIONAL: usize = 8;
+/// Items bought in fewer games than this are noise, not situational picks.
+const MIN_SITUATIONAL_PICK_RATE: f64 = 0.02;
+
+fn item_block(label: String, ids: &[i64]) -> serde_json::Value {
+    serde_json::json!({
+        "type": label,
+        "items": ids.iter().map(|id| serde_json::json!({"id": id.to_string(), "count": 1})).collect::<Vec<_>>(),
+    })
+}
+
+fn stats_label(base: &str, opt: &ItemOption) -> String {
+    format!("{} · {:.1}% WR · {:.0}% PR", base, opt.win_rate * 100.0, opt.pick_rate * 100.0)
+}
+
+/// The blocks of the item set: starter, boots, core (with its stats when it
+/// is one of OP.GG's listed builds), up to two alternative cores, situational
+/// items from the champion's own item pool, and consumables.
+pub fn item_set_blocks(build: &ChampionBuild, alts: Option<&BuildAlternatives>) -> Vec<serde_json::Value> {
+    let mut blocks = vec![];
+
+    if !build.starter_items.is_empty() {
+        let label = alts
+            .and_then(|a| a.starter_items.iter().find(|o| o.ids == build.starter_items))
+            .map(|o| stats_label("Starter Items", o))
+            .unwrap_or_else(|| "Starter Items".to_string());
+        blocks.push(item_block(label, &build.starter_items));
+    }
+
+    // Main boots first, then the other popular ones.
+    let mut boots: Vec<i64> = build.boots.clone();
+    if let Some(a) = alts {
+        for id in a.boots.iter().flat_map(|o| o.ids.iter()) {
+            if !boots.contains(id) {
+                boots.push(*id);
+            }
+        }
+    }
+    if !boots.is_empty() {
+        blocks.push(item_block("Boots (first = most played)".to_string(), &boots));
+    }
+
+    if !build.core_items.is_empty() {
+        let label = alts
+            .and_then(|a| a.core_items.iter().find(|o| o.ids == build.core_items))
+            .map(|o| stats_label("Core Build", o))
+            .unwrap_or_else(|| "Core Build".to_string());
+        blocks.push(item_block(label, &build.core_items));
+    }
+
+    if let Some(a) = alts {
+        let others = a.core_items.iter()
+            .filter(|o| !o.ids.is_empty() && o.ids != build.core_items)
+            .take(MAX_ALT_CORES);
+        for (i, opt) in others.enumerate() {
+            blocks.push(item_block(stats_label(&format!("Alt. Core {}", i + 1), opt), &opt.ids));
+        }
+
+        let mut taken: Vec<i64> = build.core_items.iter()
+            .chain(build.starter_items.iter())
+            .chain(boots.iter())
+            .copied()
+            .collect();
+        let mut pool: Vec<&PoolItem> = a.item_pool.iter()
+            .filter(|p| !p.boot && !BOOT_IDS.contains(&p.id) && p.pick_rate >= MIN_SITUATIONAL_PICK_RATE)
+            .collect();
+        pool.sort_by(|x, y| y.pick_rate.partial_cmp(&x.pick_rate).unwrap_or(std::cmp::Ordering::Equal));
+        let mut situational = vec![];
+        for p in pool {
+            if situational.len() >= MAX_SITUATIONAL {
+                break;
+            }
+            if !taken.contains(&p.id) {
+                taken.push(p.id);
+                situational.push(p.id);
+            }
+        }
+        if !situational.is_empty() {
+            blocks.push(item_block("Situational (by pick rate)".to_string(), &situational));
+        }
+    }
+
+    blocks.push(item_block("Consumables & Wards".to_string(), CONSUMABLE_IDS));
+    blocks
+}
+
+/// Title with the skill priority and the first three levels, e.g.
+/// "QueryLoL · Q > E > W · Q-E-W", so the order is visible in the shop.
+/// Falls back to "QueryLoL Build" when OP.GG gave no skill data.
+pub fn item_set_title(build: &ChampionBuild) -> String {
+    let keys = |v: &[String], with_r: bool| -> Vec<String> {
+        v.iter()
+            .map(|k| k.trim().to_uppercase())
+            .filter(|k| matches!(k.as_str(), "Q" | "W" | "E") || (with_r && k == "R"))
+            .collect()
+    };
+    let mut priority = keys(&build.skill_order, false);
+    priority.dedup();
+    let start: Vec<String> = keys(&build.skill_levels, true).into_iter().take(3).collect();
+    match (priority.len() >= 2, start.len() == 3) {
+        (true, true) => format!("{} · {} · {}", ITEM_SET_PREFIX, priority.join(" > "), start.join("-")),
+        (true, false) => format!("{} · {}", ITEM_SET_PREFIX, priority.join(" > ")),
+        _ => format!("{} Build", ITEM_SET_PREFIX),
+    }
+}
+
+/// A stable uid per champion ("QueryLoL" in hex + champion id), so the client
+/// sees the same set being updated rather than a new one each game.
+fn item_set_uid(champion_id: i64) -> String {
+    format!("51756572-794c-6f4c-0000-{:012x}", champion_id)
+}
+
+fn associated_champions(set: &serde_json::Value) -> Vec<i64> {
+    set.get("associatedChampions")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|c| c.as_i64()).collect())
+        .unwrap_or_default()
+}
+
+/// Replace QueryLoL's set for this champion and keep everything else: the
+/// player's own sets and QueryLoL's sets for other champions.
+pub fn merge_item_sets(existing: Vec<serde_json::Value>, new_set: serde_json::Value, champion_id: i64) -> Vec<serde_json::Value> {
+    let mut sets: Vec<serde_json::Value> = existing.into_iter()
+        .filter(|set| {
+            let title = set.get("title").and_then(|t| t.as_str()).unwrap_or("");
+            let ours = title.starts_with(ITEM_SET_PREFIX);
+            let same_champ = associated_champions(set).contains(&champion_id);
+            !(ours && (same_champ || title == LEGACY_ITEM_SET_TITLE))
+        })
+        .collect();
+    sets.push(new_set);
+    sets
+}
+
 pub async fn apply_item_set(
     creds: &LcuCredentials,
     summoner_id: i64,
     champion_id: i64,
     build: &ChampionBuild,
+    alts: Option<&BuildAlternatives>,
 ) -> Result<(), String> {
     let client = lcu_client();
-    let mut blocks = vec![];
+    let url = lcu_url(creds, &format!("/lol-item-sets/v1/item-sets/{}/sets", summoner_id));
 
-    if !build.starter_items.is_empty() {
-        blocks.push(serde_json::json!({
-            "type": "Starter Items",
-            "items": build.starter_items.iter().map(|id| serde_json::json!({"id": id.to_string(), "count": 1})).collect::<Vec<_>>()
-        }));
+    // PUT replaces the whole list, so read it first. If the read fails we do
+    // not write: writing blind would delete the player's own item sets.
+    let resp = client
+        .get(&url)
+        .header("Authorization", auth_header(&creds.password))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to read item sets: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Failed to read item sets: {}", resp.status()));
     }
-    if !build.boots.is_empty() {
-        blocks.push(serde_json::json!({
-            "type": "Boots",
-            "items": build.boots.iter().map(|id| serde_json::json!({"id": id.to_string(), "count": 1})).collect::<Vec<_>>()
-        }));
-    }
-    if !build.core_items.is_empty() {
-        blocks.push(serde_json::json!({
-            "type": "Core Build",
-            "items": build.core_items.iter().map(|id| serde_json::json!({"id": id.to_string(), "count": 1})).collect::<Vec<_>>()
-        }));
-    }
+    let mut current: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse item sets: {}", e))?;
+    let existing = match current.get("itemSets") {
+        Some(serde_json::Value::Array(a)) => a.clone(),
+        None | Some(serde_json::Value::Null) => vec![],
+        Some(_) => return Err("Unexpected item set format; not overwriting".to_string()),
+    };
+    let kept_own = existing.iter()
+        .filter(|s| !s.get("title").and_then(|t| t.as_str()).unwrap_or("").starts_with(ITEM_SET_PREFIX))
+        .count();
 
     let item_set = serde_json::json!({
-        "title": "QueryLoL Recommended",
+        "uid": item_set_uid(champion_id),
+        "title": item_set_title(build),
         "type": "custom",
         "map": "SR",
         "mode": "any",
         "priority": true,
         "sortrank": 0,
-        "blocks": blocks,
+        "startedFrom": "blank",
+        "blocks": item_set_blocks(build, alts),
         "associatedChampions": [champion_id],
+        "associatedMaps": [11],
+        "preferredItemSlots": [],
     });
 
-    let body = serde_json::json!({
-        "accountId": summoner_id,
-        "itemSets": [item_set],
-    });
+    let sets = merge_item_sets(existing, item_set, champion_id);
+    if !current.is_object() {
+        current = serde_json::json!({});
+    }
+    current["accountId"] = serde_json::json!(summoner_id);
+    current["itemSets"] = serde_json::Value::Array(sets);
 
-    let url = lcu_url(creds, &format!("/lol-item-sets/v1/item-sets/{}/sets", summoner_id));
     let resp = client
         .put(&url)
         .header("Authorization", auth_header(&creds.password))
-        .json(&body)
+        .json(&current)
         .send()
         .await
         .map_err(|e| format!("Failed to apply item set: {}", e))?;
 
     if resp.status().is_success() {
-        info!("Item set applied for champion {}", champion_id);
+        info!("Item set applied for champion {} ({} of the player's own sets kept)", champion_id, kept_own);
         Ok(())
     } else {
         Err(format!("Failed to apply item set: {}", resp.status()))
@@ -2467,5 +2630,130 @@ fn spell_name_to_id(name: &str) -> i64 {
         s if s.contains("SummonerMana") || s.contains("Clarity") => 13,
         s if s.contains("SummonerSnowball") || s.contains("Mark") => 32, // ARAM snowball
         _ => 0,
+    }
+}
+
+
+#[cfg(test)]
+mod item_set_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn build() -> ChampionBuild {
+        ChampionBuild {
+            runes: None,
+            summoner_spells: None,
+            starter_items: vec![1055, 2003],
+            core_items: vec![6672, 3031, 3036],
+            boots: vec![3006],
+            skill_order: vec![],
+            skill_levels: vec![],
+        }
+    }
+
+    fn opt(ids: &[i64], wr: f64, pr: f64) -> ItemOption {
+        ItemOption { ids: ids.to_vec(), win_rate: wr, pick_rate: pr, games: 1000 }
+    }
+
+    fn alts() -> BuildAlternatives {
+        BuildAlternatives {
+            runes: vec![],
+            summoner_spells: vec![],
+            core_items: vec![
+                opt(&[6672, 3031, 3036], 0.521, 0.18),
+                opt(&[6672, 3031, 3072], 0.53, 0.09),
+                opt(&[3032, 3031, 3036], 0.51, 0.05),
+                opt(&[3153, 3031, 3036], 0.50, 0.03),
+            ],
+            starter_items: vec![opt(&[1055, 2003], 0.50, 0.9)],
+            boots: vec![opt(&[3006], 0.52, 0.8), opt(&[3047], 0.51, 0.1)],
+            item_pool: vec![
+                PoolItem { id: 3031, pick_rate: 0.9, boot: false },   // core: excluded
+                PoolItem { id: 3006, pick_rate: 0.8, boot: true },    // boot: excluded
+                PoolItem { id: 3172, pick_rate: 0.3, boot: false },   // tier-3 boot: excluded
+                PoolItem { id: 3026, pick_rate: 0.25, boot: false },
+                PoolItem { id: 3139, pick_rate: 0.40, boot: false },
+                PoolItem { id: 3033, pick_rate: 0.01, boot: false },  // below threshold
+            ],
+        }
+    }
+
+    fn block<'a>(blocks: &'a [serde_json::Value], prefix: &str) -> Option<&'a serde_json::Value> {
+        blocks.iter().find(|b| b["type"].as_str().unwrap().starts_with(prefix))
+    }
+
+    fn ids(b: &serde_json::Value) -> Vec<i64> {
+        b["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn blocks_include_stats_alternatives_and_situational() {
+        let a = alts();
+        let blocks = item_set_blocks(&build(), Some(&a));
+        let core = block(&blocks, "Core Build").unwrap();
+        assert_eq!(core["type"], "Core Build · 52.1% WR · 18% PR");
+        assert_eq!(ids(core), vec![6672, 3031, 3036]);
+        assert_eq!(ids(block(&blocks, "Boots").unwrap()), vec![3006, 3047]);
+        assert_eq!(ids(block(&blocks, "Alt. Core 1").unwrap()), vec![6672, 3031, 3072]);
+        assert_eq!(ids(block(&blocks, "Alt. Core 2").unwrap()), vec![3032, 3031, 3036]);
+        assert!(block(&blocks, "Alt. Core 3").is_none());
+        assert_eq!(ids(block(&blocks, "Situational").unwrap()), vec![3139, 3026]);
+        assert!(block(&blocks, "Consumables").is_some());
+    }
+
+    #[test]
+    fn blocks_without_alternatives_still_work() {
+        let blocks = item_set_blocks(&build(), None);
+        let names: Vec<&str> = blocks.iter().map(|b| b["type"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["Starter Items", "Boots (first = most played)", "Core Build", "Consumables & Wards"]);
+    }
+
+    #[test]
+    fn merge_keeps_players_sets_and_other_champions() {
+        let existing = vec![
+            json!({"title": "My Jinx crit", "associatedChampions": [222]}),
+            json!({"title": "My Ahri", "associatedChampions": [103]}),
+            json!({"title": "QueryLoL Recommended", "associatedChampions": [222]}), // legacy
+            json!({"title": "QueryLoL Build", "associatedChampions": [103]}),       // same champ: replaced
+            json!({"title": "QueryLoL Build", "associatedChampions": [86]}),        // other champ: kept
+        ];
+        let new_set = json!({"title": "QueryLoL Build", "associatedChampions": [103], "new": true});
+        let merged = merge_item_sets(existing, new_set, 103);
+        let titles: Vec<(String, i64)> = merged.iter()
+            .map(|s| (s["title"].as_str().unwrap().to_string(), s["associatedChampions"][0].as_i64().unwrap()))
+            .collect();
+        assert_eq!(titles, vec![
+            ("My Jinx crit".into(), 222),
+            ("My Ahri".into(), 103),
+            ("QueryLoL Build".into(), 86),
+            ("QueryLoL Build".into(), 103),
+        ]);
+        assert_eq!(merged.last().unwrap()["new"], true);
+    }
+
+    #[test]
+    fn title_shows_skill_priority_and_start() {
+        let mut b = build();
+        b.skill_order = vec!["Q".into(), "E".into(), "W".into()];
+        b.skill_levels = ["Q", "E", "W", "Q", "Q", "R"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(item_set_title(&b), "QueryLoL · Q > E > W · Q-E-W");
+        b.skill_levels.clear();
+        assert_eq!(item_set_title(&b), "QueryLoL · Q > E > W");
+        b.skill_order.clear();
+        assert_eq!(item_set_title(&b), "QueryLoL Build");
+    }
+
+    #[test]
+    fn retitled_sets_are_still_replaced() {
+        let existing = vec![json!({"title": "QueryLoL · Q > W > E · Q-W-E", "associatedChampions": [103]})];
+        let merged = merge_item_sets(existing, json!({"title": "QueryLoL · Q > E > W", "associatedChampions": [103]}), 103);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0]["title"], "QueryLoL · Q > E > W");
+    }
+
+    #[test]
+    fn uid_is_stable_and_uuid_shaped() {
+        assert_eq!(item_set_uid(103), "51756572-794c-6f4c-0000-000000000067");
+        assert_eq!(item_set_uid(103).len(), 36);
     }
 }

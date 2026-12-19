@@ -549,6 +549,10 @@ pub struct BuildAlternatives {
 pub struct PoolItem {
     pub id: i64,
     pub pick_rate: f64,
+    /// True for entries from OP.GG's boots list, so the item set can keep
+    /// boots out of the situational block.
+    #[serde(default)]
+    pub boot: bool,
 }
 
 // --- Matchup adjustment ---
