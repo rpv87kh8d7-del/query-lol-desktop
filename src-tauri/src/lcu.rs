@@ -768,6 +768,14 @@ pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameSta
                     .next()
                     .unwrap_or("Unknown");
 
+                    if rp.get("isLocalPlayer").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        if let Some(obj) = stats.as_object() {
+                            let mut keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
+                            keys.sort_unstable();
+                            info!("end-of-game stat keys: {}", keys.join(","));
+                        }
+                    }
+
                     // Items: try player-level array first, then stats ITEM0-ITEM6.
                     let (items, trinket) = split_eog_items(rp.get("items").and_then(|v| v.as_array()), stats);
 
@@ -827,6 +835,9 @@ pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameSta
                         spell2_id: rp.get("spell2Id").and_then(|v| v.as_i64()).unwrap_or(0),
                         keystone_id: stat_i64(stats, &["PERK0", "perk0"]),
                         trinket,
+                        objective_damage: stat_i64(stats, &["TOTAL_DAMAGE_DEALT_TO_OBJECTIVES", "DAMAGE_DEALT_TO_OBJECTIVES", "damageDealtToObjectives"]),
+                        heal_shield: stat_i64(stats, &["TOTAL_HEAL_ON_TEAMMATES", "totalHealsOnTeammates"])
+                            + stat_i64(stats, &["TOTAL_DAMAGE_SHIELDED_ON_TEAMMATES", "totalDamageShieldedOnTeammates"]),
                     });
                 }
             }
@@ -1718,6 +1729,9 @@ pub async fn get_match_details(creds: &LcuCredentials, game_id: i64) -> Result<P
                 spell2_id: p.get("spell2Id").and_then(|v| v.as_i64()).unwrap_or(0),
                 keystone_id: stat_i64(stats, &["perk0"]),
                 trinket,
+                objective_damage: stat_i64(stats, &["damageDealtToObjectives"]),
+                heal_shield: stat_i64(stats, &["totalHealsOnTeammates"])
+                    + stat_i64(stats, &["totalDamageShieldedOnTeammates"]),
             };
 
             player.mvp_score = kills as f64 * 4.0

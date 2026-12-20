@@ -241,6 +241,13 @@ pub struct PostGamePlayer {
     pub keystone_id: i64,
     #[serde(default)]
     pub trinket: i64,
+    /// Damage to turrets, dragons, Baron, Herald and Grubs.
+    #[serde(default)]
+    pub objective_damage: i64,
+    /// Healing and shielding done on teammates (0 when the client does not
+    /// report it, e.g. games read from match history).
+    #[serde(default)]
+    pub heal_shield: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

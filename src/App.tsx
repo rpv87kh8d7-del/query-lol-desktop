@@ -29,6 +29,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import "./App.css";
 import "./champ-select.css";
 import logoUrl from "./assets/logo.png";
+import { ROLE_MULTIPLIERS, normalizeRoleKey, scorePostGame, PG_CAT_ORDER, type PgCat, type PlayerScore, type RoleKey } from "./postgameScore";
 
 // --- Types ---
 
@@ -130,6 +131,9 @@ interface PostGamePlayer {
   /** 0 or missing when the client did not report them (older builds). */
   spell1_id?: number;
   spell2_id?: number;
+  /** Damage to turrets, dragons, Baron, Herald and Grubs; heal and shield on allies. */
+  objective_damage?: number;
+  heal_shield?: number;
   keystone_id?: number;
   trinket?: number;
 }
@@ -5621,29 +5625,7 @@ const ELO_BENCHMARKS: Record<string, { cs_min: number; vision_min: number; kda: 
   CHALLENGER:   { cs_min: 8.0, vision_min: 0.85, kda: 3.7, dmg_share: 0.20, kp: 0.62, gold_min: 440 },
 };
 
-// Role multipliers applied on top of the tier benchmark. The tier values above
-// are role-averaged; a Yuumi SUP with 3 vision/min compared against the raw
-// gold-tier 0.48 produces a misleading +500% — supports should be compared
-// against the support baseline (~1.7 vision/min in Gold).
-type RoleKey = "TOP" | "JUNGLE" | "MIDDLE" | "BOTTOM" | "UTILITY";
-const ROLE_MULTIPLIERS: Record<RoleKey, { cs_min: number; vision_min: number; kda: number; dmg_share: number; kp: number; gold_min: number }> = {
-  TOP:     { cs_min: 1.20, vision_min: 0.95, kda: 0.95, dmg_share: 1.10, kp: 0.92, gold_min: 1.05 },
-  JUNGLE:  { cs_min: 0.85, vision_min: 1.45, kda: 1.05, dmg_share: 1.00, kp: 1.20, gold_min: 1.00 },
-  MIDDLE:  { cs_min: 1.30, vision_min: 1.00, kda: 1.10, dmg_share: 1.30, kp: 1.05, gold_min: 1.12 },
-  BOTTOM:  { cs_min: 1.45, vision_min: 0.95, kda: 1.15, dmg_share: 1.55, kp: 1.05, gold_min: 1.22 },
-  UTILITY: { cs_min: 0.18, vision_min: 3.50, kda: 1.00, dmg_share: 0.40, kp: 1.20, gold_min: 0.78 },
-};
-
-function normalizeRoleKey(position: string): RoleKey | null {
-  const p = position.toUpperCase();
-  if (p === "TOP") return "TOP";
-  if (p === "JUNGLE" || p === "JNG" || p === "JUN") return "JUNGLE";
-  if (p === "MIDDLE" || p === "MID") return "MIDDLE";
-  if (p === "BOTTOM" || p === "ADC" || p === "BOT") return "BOTTOM";
-  if (p === "UTILITY" || p === "SUPPORT" || p === "SUP") return "UTILITY";
-  return null;
-}
-
+// Role multipliers and normalizeRoleKey live in postgameScore.ts.
 function getRoleAdjustedBenchmark(tier: string, position: string) {
   const base = ELO_BENCHMARKS[tier.toUpperCase()] || ELO_BENCHMARKS.GOLD;
   const role = normalizeRoleKey(position);
@@ -6126,69 +6108,51 @@ function teamBests(players: PostGamePlayer[], metric: PgMetric) {
 type TeamBests = ReturnType<typeof teamBests>;
 
 // --- Post-game scores (fork) ---
-// Category scores place you among all players in the game: each stat becomes
-// a z-score within the lobby, then a 0-100 value through the normal curve, so
-// 50 is the lobby middle. Stats that depend on role (CS for a support, vision
-// for a carry) are first divided by the role's multiplier, the same one the
-// role-average panel uses, so a jungler is not marked down for farming less
-// than a laner. The overall score uses the 1st-10th ranking's own score.
-type PgCat = "combat" | "farming" | "vision" | "survival";
-type RoleMultKey = keyof typeof ROLE_MULTIPLIERS["TOP"];
+// The scores themselves come from postgameScore.ts (one model for the overall
+// score, the categories, the ranking and MVP). This part only lays out the
+// performance overview: which stats each card shows, and how you compare with
+// your lane opponent on them.
 interface PgStatDef {
   label: string;
   get: (p: PostGamePlayer, mins: number) => number | null;
   fmt: (v: number) => string;
-  /** Counts toward the category score, divided by this role multiplier. */
-  score?: { mult?: RoleMultKey };
   lower?: boolean;
-  /** Shown for context; neither better nor worse. */
+  /** Shown for context; neither better nor worse, and not scored. */
   neutral?: boolean;
+  /** Shown only when you or your opponent has at least this much. */
+  showFrom?: number;
 }
 const pgPct = (v: number) => `${Math.round(v * 100)}%`;
 const pgK = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v)));
 const pgKda = (p: PostGamePlayer) => (p.kills + p.assists) / Math.max(1, p.deaths);
 const pgEarly = (p: PostGamePlayer) => p.phase_stats?.find(ph => ph.phase.startsWith("Early"))?.cs_per_min ?? null;
-const PG_CATS: { key: PgCat; name: string; stats: PgStatDef[] }[] = [
-  { key: "combat", name: "Combat", stats: [
-    { label: "KDA ratio", get: p => pgKda(p), fmt: v => v.toFixed(1), score: { mult: "kda" } },
-    { label: "Kill participation", get: p => p.kill_participation, fmt: pgPct, score: { mult: "kp" } },
-    { label: "Damage per min", get: (p, m) => p.total_damage / m, fmt: v => Math.round(v).toLocaleString("en-US"), score: { mult: "dmg_share" } },
-    { label: "Damage share", get: p => p.damage_share, fmt: pgPct, score: { mult: "dmg_share" } },
+const PG_CATS: Record<PgCat, { name: string; stats: PgStatDef[] }> = {
+  combat: { name: "Combat", stats: [
+    { label: "KDA ratio", get: p => pgKda(p), fmt: v => v.toFixed(1) },
+    { label: "Kill participation", get: p => p.kill_participation, fmt: pgPct },
+    { label: "Damage per min", get: (p, m) => p.total_damage / m, fmt: v => Math.round(v).toLocaleString("en-US") },
+    { label: "Damage share", get: p => p.damage_share, fmt: pgPct },
+    { label: "Heal & shield allies", get: p => p.heal_shield ?? 0, fmt: pgK, showFrom: 1500 },
   ] },
-  { key: "farming", name: "Farming", stats: [
-    { label: "CS per min", get: (p, m) => p.cs / m, fmt: v => v.toFixed(1), score: { mult: "cs_min" } },
-    { label: "Gold per min", get: (p, m) => p.gold_earned / m, fmt: v => String(Math.round(v)), score: { mult: "gold_min" } },
+  farming: { name: "Farming & objectives", stats: [
+    { label: "CS per min", get: (p, m) => p.cs / m, fmt: v => v.toFixed(1) },
+    { label: "Gold per min", get: (p, m) => p.gold_earned / m, fmt: v => String(Math.round(v)) },
+    { label: "Objective damage", get: p => p.objective_damage ?? 0, fmt: pgK, showFrom: 1 },
     { label: "CS/min, 0–14", get: p => pgEarly(p), fmt: v => v.toFixed(1) },
-    { label: "Gold earned", get: p => p.gold_earned, fmt: pgK },
   ] },
-  { key: "vision", name: "Vision", stats: [
-    { label: "Vision per min", get: (p, m) => p.vision_score / m, fmt: v => v.toFixed(2), score: { mult: "vision_min" } },
+  vision: { name: "Vision", stats: [
+    { label: "Vision per min", get: (p, m) => p.vision_score / m, fmt: v => v.toFixed(2) },
     { label: "Vision score", get: p => p.vision_score, fmt: v => String(Math.round(v)) },
-    { label: "Wards placed", get: p => p.wards_placed, fmt: v => String(Math.round(v)), score: { mult: "vision_min" } },
-    { label: "Wards cleared", get: p => p.wards_killed, fmt: v => String(Math.round(v)), score: { mult: "vision_min" } },
+    { label: "Wards placed", get: p => p.wards_placed, fmt: v => String(Math.round(v)) },
+    { label: "Wards cleared", get: p => p.wards_killed, fmt: v => String(Math.round(v)) },
   ] },
-  { key: "survival", name: "Survival", stats: [
-    { label: "Deaths", get: p => p.deaths, fmt: v => String(Math.round(v)), score: {}, lower: true },
-    { label: "Damage per death", get: p => p.damage_taken / Math.max(1, p.deaths), fmt: pgK, score: {} },
-    { label: "Self-mitigated", get: p => p.self_mitigated, fmt: pgK, score: {} },
+  survival: { name: "Survival", stats: [
+    { label: "Deaths", get: p => p.deaths, fmt: v => String(Math.round(v)), lower: true },
+    { label: "Damage per death", get: p => p.damage_taken / Math.max(1, p.deaths), fmt: pgK },
+    { label: "Self-mitigated", get: p => p.self_mitigated, fmt: pgK, neutral: true },
     { label: "Damage taken", get: p => p.damage_taken, fmt: pgK, neutral: true },
   ] },
-];
-
-/** Standard normal CDF (Abramowitz-Stegun 7.1.26, error < 1.5e-7). */
-function normCdf(z: number): number {
-  const x = Math.abs(z) / Math.SQRT2;
-  const t = 1 / (1 + 0.3275911 * x);
-  const erf = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
-  return z >= 0 ? (1 + erf) / 2 : (1 - erf) / 2;
-}
-
-/** Each value's place in the group as 0..1 (0.5 when everyone is level). */
-function lobbyPlaces(values: number[]): number[] {
-  const mean = values.reduce((a, b) => a + b, 0) / Math.max(1, values.length);
-  const sd = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, values.length));
-  return values.map(v => (sd > 0 ? normCdf((v - mean) / sd) : 0.5));
-}
+};
 
 interface PgCompareRow { label: string; you: string; opp: string; youPct: number; oppPct: number; tone: "good" | "bad" | "even" | "neutral" }
 interface PgCategory { key: PgCat; name: string; score: number; ahead: number; judged: number; rows: PgCompareRow[] }
@@ -6212,28 +6176,19 @@ function postGameOpponent(stats: PostGameStats, local: PostGamePlayer): PostGame
   return null;
 }
 
-function postGameScores(stats: PostGameStats, ranking: Map<PostGamePlayer, { rank: number; score: number }>): PgScores | null {
+function postGameScores(stats: PostGameStats, ranking: Map<PostGamePlayer, PlayerScore>): PgScores | null {
   const all = stats.teams.flatMap(t => t.players);
   const local = all.find(p => p.is_local);
-  if (!local || all.length < 2) return null;
+  const mine = local ? ranking.get(local) : undefined;
+  if (!local || !mine || all.length < 2) return null;
   const mins = Math.max(1, stats.game_duration_secs / 60);
   const opponent = postGameOpponent(stats, local);
   const others = all.filter(p => p !== local);
 
-  const roleMult = (p: PostGamePlayer, key?: RoleMultKey) => {
-    const role = normalizeRoleKey(p.position || "");
-    return key && role ? ROLE_MULTIPLIERS[role][key] : 1;
-  };
-
-  const categories: PgCategory[] = PG_CATS.map(cat => {
-    const places: number[] = [];
+  const categories: PgCategory[] = PG_CAT_ORDER.map(key => {
+    const cat = PG_CATS[key];
     const rows: PgCompareRow[] = [];
     for (const def of cat.stats) {
-      if (def.score) {
-        const vals = all.map(p => (def.get(p, mins) ?? 0) / roleMult(p, def.score!.mult));
-        const at = lobbyPlaces(vals)[all.indexOf(local)];
-        places.push(def.lower ? 1 - at : at);
-      }
       const you = def.get(local, mins);
       if (you == null) continue;
       let opp: number | null;
@@ -6243,6 +6198,7 @@ function postGameScores(stats: PostGameStats, ranking: Map<PostGamePlayer, { ran
         opp = vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : null;
       }
       if (opp == null) continue;
+      if (def.showFrom != null && Math.max(you, opp) < def.showFrom) continue;
       const max = Math.max(you, opp) || 1;
       const better = def.lower ? you < opp : you > opp;
       rows.push({
@@ -6252,17 +6208,14 @@ function postGameScores(stats: PostGameStats, ranking: Map<PostGamePlayer, { ran
       });
     }
     const judged = rows.filter(r => r.tone !== "neutral");
-    const score = places.length ? Math.round((places.reduce((a, b) => a + b, 0) / places.length) * 100) : 50;
-    return { key: cat.key, name: cat.name, score, ahead: judged.filter(r => r.tone === "good").length, judged: judged.length, rows };
+    return { key, name: cat.name, score: Math.round(mine.cats[key]), ahead: judged.filter(r => r.tone === "good").length, judged: judged.length, rows };
   });
 
-  const scores = all.map(p => ranking.get(p)?.score ?? 0);
-  const overall = Math.round(lobbyPlaces(scores)[all.indexOf(local)] * 100);
-  return { overall, rank: ranking.get(local)?.rank ?? 0, players: all.length, categories, opponent };
+  return { overall: Math.round(mine.overall), rank: mine.rank, players: all.length, categories, opponent };
 }
 
 /** Short facts about your game, all read straight from the stats. */
-function postGameHighlights(stats: PostGameStats, oppName: string | null): { text: string; tone: "gold" | "good" | "info" | "bad" }[] {
+function postGameHighlights(stats: PostGameStats, ranking: Map<PostGamePlayer, PlayerScore>, oppName: string | null): { text: string; tone: "gold" | "good" | "info" | "bad" }[] {
   const all = stats.teams.flatMap(t => t.players);
   const local = all.find(p => p.is_local);
   if (!local) return [];
@@ -6276,7 +6229,7 @@ function postGameHighlights(stats: PostGameStats, oppName: string | null): { tex
   const out: { text: string; tone: "gold" | "good" | "info" | "bad" }[] = [];
   const multis: [number, string][] = [[local.penta_kills, "Penta kill"], [local.quadra_kills, "Quadra kill"], [local.triple_kills, "Triple kill"], [local.double_kills, "Double kill"]];
   for (const [n, label] of multis.filter(([n]) => n > 0).slice(0, 2)) out.push({ text: `${label} ×${n}`, tone: "gold" });
-  if (local.is_mvp) out.push({ text: "MVP of your team", tone: "gold" });
+  if (ranking.get(local)?.mvp) out.push({ text: "MVP of the game", tone: "gold" });
   if (top(all, p => p.total_damage)) out.push({ text: "Most damage in the game", tone: "good" });
   else if (top(team, p => p.total_damage)) out.push({ text: "Most damage on your team", tone: "good" });
   if (top(team, p => p.kill_participation)) out.push({ text: "Highest kill participation on your team", tone: "good" });
@@ -6301,7 +6254,7 @@ function ScoreRing({ score, rank, players }: { score: number; rank: number; play
   const r = 26, c = 2 * Math.PI * r;
   return (
     <div className={`pg-score pg-score-${scoreTone(score)}`}
-      title="Overall score: how you played against the other players in this game, weighted by role. 50 is the middle of the lobby.">
+      title="Overall score: your four category scores weighted by role, plus 5 for a win. 50 is the middle of the lobby.">
       <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
         <circle cx="32" cy="32" r={r} className="pg-score-track" />
         <circle cx="32" cy="32" r={r} className="pg-score-arc" strokeDasharray={`${(score / 100) * c} ${c}`} transform="rotate(-90 32 32)" />
@@ -6315,8 +6268,8 @@ function ScoreRing({ score, rank, players }: { score: number; rank: number; play
   );
 }
 
-function PostGameHero({ stats, local, localTeam, scores, goalOutcome }: {
-  stats: PostGameStats; local: PostGamePlayer; localTeam: PostGameTeam; scores: PgScores | null; goalOutcome?: GoalOutcome;
+function PostGameHero({ stats, local, localTeam, scores, mvp, goalOutcome }: {
+  stats: PostGameStats; local: PostGamePlayer; localTeam: PostGameTeam; scores: PgScores | null; mvp: boolean; goalOutcome?: GoalOutcome;
 }) {
   const champ = useChampionName(local.champion_id);
   const [, setRunes] = useState(0);
@@ -6370,10 +6323,10 @@ function PostGameHero({ stats, local, localTeam, scores, goalOutcome }: {
           </div>
         ))}
       </dl>
-      {(goalOutcome || local.is_mvp) && (
+      {(goalOutcome || mvp) && (
         <span className="pgh-side">
           {goalOutcome && <GoalResult outcome={goalOutcome} />}
-          {local.is_mvp && <span className="pg-outcome-badge"><Badge tone="gold">MVP of your team</Badge></span>}
+          {mvp && <span className="pg-outcome-badge"><Badge tone="gold">MVP of the game</Badge></span>}
         </span>
       )}
     </section>
@@ -6457,9 +6410,9 @@ function PhaseCard({ local, opponent }: { local: PostGamePlayer; opponent: PostG
   );
 }
 
-function HighlightsCard({ stats, opponent }: { stats: PostGameStats; opponent: PostGamePlayer | null }) {
+function HighlightsCard({ stats, ranking, opponent }: { stats: PostGameStats; ranking: Map<PostGamePlayer, PlayerScore>; opponent: PostGamePlayer | null }) {
   const oppName = useChampionName(opponent?.champion_id ?? null)?.name ?? null;
-  const items = postGameHighlights(stats, oppName);
+  const items = postGameHighlights(stats, ranking, oppName);
   if (items.length === 0) return null;
   return (
     <section className="pg-card" aria-label="Highlights">
@@ -6495,7 +6448,7 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
         </div>
       )}
       {local && localTeam ? (
-        <PostGameHero stats={stats} local={local} localTeam={localTeam} scores={scores} goalOutcome={goalOutcome} />
+        <PostGameHero stats={stats} local={local} localTeam={localTeam} scores={scores} mvp={!!ranking.get(local)?.mvp} goalOutcome={goalOutcome} />
       ) : (
         <div className="postgame-title-row"><h2 className="pg-outcome">Match summary</h2></div>
       )}
@@ -6535,7 +6488,7 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
                   </div>
                   {players.map((p, pi) => (
                     <PostGameRow key={pi} player={p} metric={metric} metricMax={metricMax} bests={bests} mins={mins}
-                      onViewPlayer={onViewPlayer} rank={ranking.get(p)?.rank} />
+                      onViewPlayer={onViewPlayer} rank={ranking.get(p)?.rank} mvp={!!ranking.get(p)?.mvp} />
                   ))}
                 </section>
               );
@@ -6554,7 +6507,7 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
       {local && (
         <div className="pg-cards-row">
           <PhaseCard local={local} opponent={opponent} />
-          <HighlightsCard stats={stats} opponent={opponent} />
+          <HighlightsCard stats={stats} ranking={ranking} opponent={opponent} />
         </div>
       )}
 
@@ -6617,63 +6570,10 @@ function MistakesPanel({ mistakes, onOpen }: { mistakes: Mistake[]; onOpen?: (ga
 }
 
 // --- Post-game ranking 1-10 (fork) ---
-// Every player in the game ranked 1st to 10th on how they played. Each stat
-// is compared with the whole lobby (z-score), weighted by role: supports on
-// vision and kill participation, junglers on participation, laners on farm
-// and damage. Deaths count against; winning adds a little.
-type RankStat = "kda" | "kp" | "dmg" | "tank" | "gold" | "cs" | "vision" | "deaths";
-const RANK_WEIGHTS: Record<"lane" | "JUNGLE" | "UTILITY", Record<RankStat, number>> = {
-  lane:    { kda: 0.20, kp: 0.15, dmg: 0.20, tank: 0.05, gold: 0.10, cs: 0.15, vision: 0.05, deaths: 0.10 },
-  JUNGLE:  { kda: 0.20, kp: 0.25, dmg: 0.10, tank: 0.10, gold: 0.10, cs: 0.05, vision: 0.10, deaths: 0.10 },
-  UTILITY: { kda: 0.20, kp: 0.25, dmg: 0.05, tank: 0.10, gold: 0.00, cs: 0.00, vision: 0.30, deaths: 0.10 },
-};
-const RANK_WIN_BONUS = 0.25;
-
-function rankPostGame(stats: PostGameStats): Map<PostGamePlayer, { rank: number; score: number }> {
-  const mins = Math.max(1, stats.game_duration_secs / 60);
-  const rows: { p: PostGamePlayer; win: boolean; v: Record<RankStat, number> }[] = [];
-  for (const team of stats.teams) {
-    const teamTaken = team.players.reduce((s, p) => s + p.damage_taken + p.self_mitigated, 0) || 1;
-    for (const p of team.players) {
-      rows.push({
-        p, win: team.is_winner,
-        v: {
-          kda: (p.kills + p.assists) / Math.max(1, p.deaths),
-          kp: p.kill_participation,
-          dmg: p.damage_share,
-          tank: (p.damage_taken + p.self_mitigated) / teamTaken,
-          gold: p.gold_earned / mins,
-          cs: p.cs / mins,
-          vision: p.vision_score / mins,
-          deaths: p.deaths / mins,
-        },
-      });
-    }
-  }
-  const out = new Map<PostGamePlayer, { rank: number; score: number }>();
-  if (rows.length === 0) return out;
-  const stat = (k: RankStat) => {
-    const vals = rows.map(r => r.v[k]);
-    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
-    const sd = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length);
-    return { mean, sd };
-  };
-  const keys: RankStat[] = ["kda", "kp", "dmg", "tank", "gold", "cs", "vision", "deaths"];
-  const dist = Object.fromEntries(keys.map(k => [k, stat(k)])) as Record<RankStat, { mean: number; sd: number }>;
-  const scored = rows.map(r => {
-    const role = normalizeRoleKey(r.p.position || "");
-    const w = RANK_WEIGHTS[role === "JUNGLE" || role === "UTILITY" ? role : "lane"];
-    let score = r.win ? RANK_WIN_BONUS : 0;
-    for (const k of keys) {
-      const { mean, sd } = dist[k];
-      const z = sd > 0 ? (r.v[k] - mean) / sd : 0;
-      score += (k === "deaths" ? -1 : 1) * w[k] * z;
-    }
-    return { p: r.p, score };
-  });
-  scored.sort((a, b) => b.score - a.score);
-  scored.forEach((s, i) => out.set(s.p, { rank: i + 1, score: s.score }));
-  return out;
+// The ranking, overall score, category scores and MVP badge all come from one
+// model in postgameScore.ts.
+function rankPostGame(stats: PostGameStats): Map<PostGamePlayer, PlayerScore> {
+  return scorePostGame(stats.teams, stats.game_duration_secs);
 }
 
 function ordinal(n: number): string {
@@ -6682,9 +6582,9 @@ function ordinal(n: number): string {
   return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 }
 
-function PostGameRow({ player: p, metric, metricMax, bests, mins, onViewPlayer, rank }: {
+function PostGameRow({ player: p, metric, metricMax, bests, mins, onViewPlayer, rank, mvp }: {
   player: PostGamePlayer; metric: PgMetric; metricMax: number; bests: TeamBests; mins: number;
-  onViewPlayer?: (puuid: string) => void; rank?: number;
+  onViewPlayer?: (puuid: string) => void; rank?: number; mvp?: boolean;
 }) {
   const champInfo = useChampionName(p.champion_id);
   const ratio = pgKda(p);
@@ -6714,7 +6614,7 @@ function PostGameRow({ player: p, metric, metricMax, bests, mins, onViewPlayer, 
             <span className={`pg-player-name ${onViewPlayer ? "pg-player-link" : ""}`} onClick={(e) => { if (onViewPlayer && p.puuid) { e.stopPropagation(); onViewPlayer(p.puuid); } }}>
               {p.summoner_name !== "Unknown" ? p.summoner_name : (champInfo?.name || "Unknown")}
             </span>
-            {p.is_mvp && <Badge tone="gold">MVP</Badge>}
+            {mvp && <Badge tone="gold">MVP</Badge>}
             {multi && <Badge tone="neutral">{multi}</Badge>}
           </span>
           <span className="pg-champ-name">
