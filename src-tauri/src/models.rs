@@ -835,6 +835,10 @@ pub struct LiveGamePlayer {
     /// lead to negative preconceptions, so there are no negative badges.
     #[serde(default)]
     pub badges: Vec<String>,
+    /// This is you. Set from your summoner id, PUUID, name or locked-in
+    /// champion, and corrected from the game's own data once it runs.
+    #[serde(default)]
+    pub is_local: bool,
     // Live in-game stats (updated during game)
     pub live: Option<LivePlayerStats>,
 }

@@ -517,6 +517,22 @@
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; flex-shrink: 0;
   border-radius: 999px; background: var(--positive-soft); color: var(--positive); font-size: 12px; font-weight: 700;
 }
+/* Clickable: applies the build again (fork). */
+.applied-btn {
+  height: 32px; padding: 0 6px 0 12px; border: 1px solid transparent; cursor: pointer;
+  font-family: inherit; transition: border-color .15s ease, background .15s ease;
+}
+.applied-btn:hover { border-color: rgba(63, 207, 133, .45); background: rgba(63, 207, 133, .18); }
+.applied-btn:focus-visible { outline: 2px solid var(--positive); outline-offset: 2px; }
+.applied-btn.is-busy { cursor: progress; padding-right: 12px; }
+.applied-again {
+  display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; padding: 0 8px; height: 22px;
+  border-radius: 999px; background: rgba(63, 207, 133, .16); color: var(--text-primary); font-weight: 600;
+}
+.applied-spin {
+  width: 11px; height: 11px; border: 2px solid rgba(63, 207, 133, .35); border-top-color: var(--positive);
+  border-radius: 50%; animation: spin .7s linear infinite;
+}
 
 .loading-build {
   display: flex; align-items: center; justify-content: center;

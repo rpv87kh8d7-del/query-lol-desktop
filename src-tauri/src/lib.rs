@@ -997,21 +997,43 @@ async fn poll_loop(
                 }
             }
         } else if phase == "InProgress" || phase == "GameStart" {
-            let (already_in_game, sid, my_name, clock, record) = {
+            let (already_in_game, mut me, clock, record) = {
                 let s = state.lock().await;
                 let clock = s.live_game.as_ref()
                     .and_then(|lg| lg.live_data.as_ref())
                     .and_then(|ld| ld.polled_at.map(|t| (ld.game_time, t)));
-                (s.status == ConnectionStatus::InGame, s.summoner_id, s.summoner_name.clone().unwrap_or_default(), clock,
-                 s.record_games && recorder::SUPPORTED)
+                let me = lcu::LocalIdentity {
+                    summoner_id: s.summoner_id,
+                    puuid: s.summoner_puuid.clone(),
+                    name: s.summoner_name.clone().unwrap_or_default(),
+                    champion_id: s.champion_id,
+                };
+                (s.status == ConnectionStatus::InGame, me, clock, s.record_games && recorder::SUPPORTED)
             };
+            let my_name = me.name.clone();
             if record {
                 let (rec, app) = (rec.clone(), app_handle.clone());
                 let _ = tokio::task::spawn_blocking(move || recorder::tick(&rec, &app, clock)).await;
             }
             if !already_in_game {
+                // The client sometimes gives no summoner id or name right
+                // after it starts; ask again before the roster needs them.
+                if me.summoner_id.is_none() || me.name.is_empty() {
+                    if let Ok(summoner) = lcu::get_current_summoner(&creds).await {
+                        let mut s = state.lock().await;
+                        if let Some(id) = summoner.summoner_id { s.summoner_id = Some(id); me.summoner_id = Some(id); }
+                        if let Some(n) = summoner.game_name.clone().or(summoner.display_name.clone()).filter(|n| !n.is_empty()) {
+                            s.summoner_name = Some(n.clone());
+                            me.name = n;
+                        }
+                        if let Some(p) = summoner.puuid.clone().filter(|p| !p.is_empty()) {
+                            s.summoner_puuid = Some(p.clone());
+                            me.puuid = Some(p);
+                        }
+                    }
+                }
                 // Fetch live game info once on transition
-                match lcu::get_live_game(&creds, sid, &my_name).await {
+                match lcu::get_live_game(&creds, &me).await {
                     Ok(mut live) => {
                         let mut s = state.lock().await;
                         // Preserve build into live game state for power spike alerts
@@ -1063,7 +1085,7 @@ async fn poll_loop(
                 if short && due && roster_refetches < 8 {
                     roster_refetches += 1;
                     last_roster_refetch = Some(std::time::Instant::now());
-                    match lcu::get_live_game(&creds, sid, &my_name).await {
+                    match lcu::get_live_game(&creds, &me).await {
                         Ok(fresh) => {
                             let mut s = state.lock().await;
                             if let Some(ref mut live) = s.live_game {

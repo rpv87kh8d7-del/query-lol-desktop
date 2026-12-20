@@ -253,6 +253,8 @@ interface SmurfAnalysis {
 interface LiveGamePlayer {
   champion_id: number;
   summoner_name: string;
+  /** This is you (set by the backend; missing in older builds). */
+  is_local?: boolean;
   rank: string;
   puuid: string;
   position: string;
@@ -1072,6 +1074,22 @@ function getChampRoles(id: number): Role[] {
 //   2. infer enemy roles from champion identity, prefer those whose role list
 //      contains the ally's position
 //   3. fallback to first visible enemy
+/** You in the live game: the backend's flag first, then your summoner name.
+ *  Never a guess: when neither finds you, there is no "me", so nothing is
+ *  shown for the wrong player (a fallback to the first ally once showed
+ *  matchup tips against your own ADC). */
+function findMe(game: { allies: LiveGamePlayer[] }, summonerName: string | null | undefined): LiveGamePlayer | null {
+  const flagged = game.allies.find(a => a.is_local);
+  if (flagged) return flagged;
+  if (!summonerName) return null;
+  const target = summonerName.toLowerCase();
+  const targetShort = target.split("#")[0];
+  return game.allies.find(a => {
+    const n = a.summoner_name.toLowerCase();
+    return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
+  }) ?? null;
+}
+
 function pickLaneOpponent(myPos: string | null | undefined, enemies: DraftPlayer[]): DraftPlayer | null {
   const visible = enemies.filter(e => e.champion_id > 0);
   if (visible.length === 0) return null;
@@ -2965,8 +2983,8 @@ function App() {
     setProfileLoading(false);
   }
 
-  async function handleApply() {
-    try { await invoke("apply_build_now"); } catch (e: any) { showError(String(e)); }
+  async function handleApply(): Promise<boolean> {
+    try { await invoke("apply_build_now"); return true; } catch (e: any) { showError(String(e)); return false; }
   }
 
   async function handleUpdate() {
@@ -3234,12 +3252,7 @@ function App() {
                   {hasBuild && !state.auto_apply && (
                     <button onClick={handleApply} className="btn-apply">Apply</button>
                   )}
-                  {hasBuild && state.auto_apply && (
-                    <span className="applied-badge">
-                      <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l4 4 10-10" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                      Applied to client
-                    </span>
-                  )}
+                  {hasBuild && state.auto_apply && <ReapplyButton onApply={handleApply} />}
                 </div>
 
                 {!hasBuild && (
@@ -6582,6 +6595,43 @@ function ordinal(n: number): string {
   return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 }
 
+/** The "Applied to client" badge in champ select, as a button that applies
+ *  the runes, summoner spells and item set again (fork). Reapplying replaces
+ *  the app's own rune page and item set, so nothing is duplicated. */
+function ReapplyButton({ onApply }: { onApply: () => Promise<boolean> }) {
+  const [phase, setPhase] = useState<"idle" | "busy" | "done">("idle");
+  useEffect(() => {
+    if (phase !== "done") return;
+    const t = setTimeout(() => setPhase("idle"), 2500);
+    return () => clearTimeout(t);
+  }, [phase]);
+  const click = async () => {
+    if (phase === "busy") return;
+    setPhase("busy");
+    setPhase((await onApply()) ? "done" : "idle");
+  };
+  return (
+    <button type="button" className={`applied-badge applied-btn ${phase === "busy" ? "is-busy" : ""}`} onClick={click}
+      disabled={phase === "busy"} aria-live="polite"
+      title="Apply the runes, summoner spells and item set to the client again">
+      {phase === "busy" ? (
+        <><span className="applied-spin" aria-hidden="true" />Applying…</>
+      ) : (
+        <>
+          <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l4 4 10-10" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          {phase === "done" ? "Reapplied" : "Applied to client"}
+          {phase === "idle" && (
+            <span className="applied-again">
+              <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              Reapply
+            </span>
+          )}
+        </>
+      )}
+    </button>
+  );
+}
+
 function PostGameRow({ player: p, metric, metricMax, bests, mins, onViewPlayer, rank, mvp }: {
   player: PostGamePlayer; metric: PgMetric; metricMax: number; bests: TeamBests; mins: number;
   onViewPlayer?: (puuid: string) => void; rank?: number; mvp?: boolean;
@@ -6991,13 +7041,8 @@ function OverlayApp() {
   useEffect(() => {
     const game = state?.live_game;
     const ld = game?.live_data;
-    if (!IN_GAME_ADVICE || !game || !ld || !state?.summoner_name) return;
-    const target = state.summoner_name.toLowerCase();
-    const targetShort = target.split("#")[0];
-    const me = game.allies.find(a => {
-      const n = a.summoner_name.toLowerCase();
-      return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
-    });
+    if (!IN_GAME_ADVICE || !game || !ld) return;
+    const me = findMe(game, state?.summoner_name);
     if (!me?.live || !game.recommended_build) return;
     const targets = pendingBuildItems(game.recommended_build, me.live.items);
     for (const id of targets) {
@@ -7021,15 +7066,10 @@ function OverlayApp() {
   useEffect(() => {
     const game = state?.live_game;
     const ld = game?.live_data;
-    if (!IN_GAME_ADVICE || !game || !ld || !state?.summoner_name || isAramQueue(game.queue_name)) return;
+    if (!IN_GAME_ADVICE || !game || !ld || isAramQueue(game.queue_name)) return;
     const gameTime = ld.game_time;
     if (gameTime < 6 * 60) return;
-    const target = state.summoner_name.toLowerCase();
-    const targetShort = target.split("#")[0];
-    const me = game.allies.find(a => {
-      const n = a.summoner_name.toLowerCase();
-      return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
-    });
+    const me = findMe(game, state?.summoner_name);
     if (!me?.live) return;
     const minutes = gameTime / 60;
     const posLower = (me.position || "").toLowerCase();
@@ -7137,18 +7177,9 @@ function OverlayApp() {
   const totalDiff = totalAllyGold - totalEnemyGold;
 
   // Compact level plan (local player vs lane opponent)
-  let me: LiveGamePlayer | null = null;
-  if (state.summoner_name && game.allies.length > 0) {
-    const target = state.summoner_name.toLowerCase();
-    const targetShort = target.split("#")[0];
-    me = game.allies.find(a => {
-      const n = a.summoner_name.toLowerCase();
-      return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
-    }) ?? null;
-  }
-  // Fallback: if we can't identify the local player, don't block the plan — use the first ally.
-  // This keeps the feature visible even when the name matching fails (logs/debug).
-  if (!me && game.allies.length > 0) me = game.allies[0];
+  // You, or nobody: no guessing, so the plan and tips never show for the
+  // wrong player.
+  const me: LiveGamePlayer | null = findMe(game, state.summoner_name);
 
   let myEnemy: LiveGamePlayer | null = null;
   if (me) {

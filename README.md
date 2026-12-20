@@ -23,6 +23,9 @@
 - **Named after your champion**: `QL: Ahri`, or `QL: Ahri vs Sylas` when the runes were adjusted to your lane opponent.
 - **Your own rune page is no longer deleted.** The original deleted the first editable page on the account before writing its own. The fork replaces its own earlier page, does nothing to yours while a page slot is free, and only deletes one of yours when every slot is full.
 
+### Reapply in champ select
+- **"Applied to client" is a button.** With auto-apply on, the green badge next to your champion now applies the runes, summoner spells and item set again when you click it, for example after changing a page in the client by mistake. It shows "Applying…" while it works and "Reapplied" when done. The app's own rune page and item set are replaced, never duplicated.
+
 ### In-game overlay (hold TAB)
 All of these are shown only while TAB is held; nothing pops up on its own.
 - **Skill per level.** Each row of the level plan shows the skill to level at that level, and the header shows the max order (`Q > E > W`). Without a level plan (e.g. ARAM) a one-row skill strip from your current level is shown instead.
@@ -54,6 +57,7 @@ The in-game features that can conflict with Riot's third-party rules (enemy summ
 
 ### Matchup tips, playstyle badges and post-game ranking
 - **Matchup tips.** Concrete advice for your lane matchup: who outranges whom (attack range), the enemy ability with the longest early cooldown and when to trade around it, their ult's cooldown, whether they heal, shield, have hard CC, engage or burst, and what to buy against their damage type. In champ select a **Tips** button on the Lane plan card swaps the level plan for the tips; on TAB the first two show in the overlay.
+- **Tips are always for your own lane.** In the live game the app finds you by summoner id, then PUUID, then name, then the champion you locked in, and asks the client for your profile again if it gave no id or name. Once the game runs, the game's own data (which team the active player is on) corrects a wrong guess by swapping allies and enemies, which also fixes "Ally"/"Enemy" on objective events. If you still cannot be found, the overlay shows no level plan or matchup tips rather than tips for another player (it used to fall back to the first ally, which showed tips against your own ADC).
 - **Playstyle badges for other players.** In the live game, players get up to three positive badges from their recent Summoner's Rift games, judged against a bar for their main role: Farmer, Vision, Teamplayer, Aggressive, Damage dealer, Rich, Survivor. Only positive badges, as Riot's policy allows honouring players but not labels that could lead to negative preconceptions.
 - **Post-game ranking 1st-10th.** Every player in the game is ranked on how they played, next to their name on the scoreboard, and your own place shows at the top ("3rd of 10"). One model gives the ranking, the overall score, the category scores and the MVP badge (`src/postgameScore.ts`):
   - Each stat is first divided by what is normal for the player's role, so a support's vision, a jungler's CS or an ADC's damage share is judged against its own role, not against the whole lobby.
@@ -64,9 +68,9 @@ The in-game features that can conflict with Riot's third-party rules (enemy summ
 ### Build and release
 - **Update check disabled.** The in-app updater points at the original's releases and would install its build over this one.
 - **No updater artifacts.** The build no longer needs the original's private signing key, so GitHub Actions builds the fork as is.
-- **Version and build in Settings.** The bottom of Settings shows the version and which GitHub build it is, e.g. `QueryLoL 0.28.5 · build 26 · a1b2c3d · 2026-12-20` (build number = the Actions run, then the commit and build date; a local build says "local build"). The log file starts with the same line.
-- **Version 0.28.5** (0.28.1 and up are this fork), so the fork's installer is told apart from the original's 0.28.0.
-- **Unit tests** for the item set, rune page, playstyle badge, recording back-pressure and end-of-game item and voice cue queue logic (`cd src-tauri && cargo test item_set`, `cargo test badges`, `cargo test gate`, `cargo test eog_item` and `cargo test tts`).
+- **Version and build in Settings.** The bottom of Settings shows the version and which GitHub build it is, e.g. `QueryLoL 0.28.7 · build 28 · a1b2c3d · 2026-12-20` (build number = the Actions run, then the commit and build date; a local build says "local build"). The log file starts with the same line.
+- **Version 0.28.7** (0.28.1 and up are this fork), so the fork's installer is told apart from the original's 0.28.0.
+- **Unit tests** for the item set, rune page, playstyle badge, recording back-pressure and end-of-game item, voice cue queue and live-game identity logic (`cd src-tauri && cargo test item_set`, `cargo test badges`, `cargo test gate`, `cargo test eog_item`, `cargo test tts` and `cargo test find_local`).
 
 Armor and magic resist rune shards against the lane opponent were considered and left out: those shards were removed from the game in patch 14.2.
 

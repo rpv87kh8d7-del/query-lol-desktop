@@ -2002,7 +2002,62 @@ pub async fn get_current_queue(creds: &LcuCredentials) -> Result<(i64, String), 
 }
 
 /// Get live game session info (players in current game).
-pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, my_name: &str) -> Result<LiveGameState, String> {
+/// Who you are, as known when the game starts. Any of it can be missing: the
+/// client has been seen to report no summoner id or name right after it
+/// starts, so the PUUID and the champion you locked in are checked as well.
+#[derive(Debug, Clone, Default)]
+pub struct LocalIdentity {
+    pub summoner_id: Option<i64>,
+    pub puuid: Option<String>,
+    pub name: String,
+    pub champion_id: Option<i64>,
+}
+
+/// One roster entry, as far as finding the local player goes.
+#[derive(Debug, Clone, Copy)]
+pub struct RosterEntry<'a> {
+    pub summoner_id: i64,
+    pub puuid: &'a str,
+    pub name: &'a str,
+    pub champion_id: i64,
+}
+
+/// Finds you in the two rosters: (on team one, index in that team, how).
+/// Tried in order of reliability; the champion counts only when exactly one
+/// player in the game has it.
+pub fn find_local(one: &[RosterEntry], two: &[RosterEntry], me: &LocalIdentity) -> Option<(bool, usize, &'static str)> {
+    let find = |f: &dyn Fn(&RosterEntry) -> bool| {
+        one.iter().position(|r| f(r)).map(|i| (true, i))
+            .or_else(|| two.iter().position(|r| f(r)).map(|i| (false, i)))
+    };
+    if let Some(sid) = me.summoner_id.filter(|s| *s > 0) {
+        if let Some((t, i)) = find(&|r| r.summoner_id == sid) {
+            return Some((t, i, "summoner id"));
+        }
+    }
+    if let Some(puuid) = me.puuid.as_deref().filter(|p| !p.is_empty()) {
+        if let Some((t, i)) = find(&|r| r.puuid == puuid) {
+            return Some((t, i, "PUUID"));
+        }
+    }
+    let target = name_key(&me.name);
+    if !target.is_empty() {
+        if let Some((t, i)) = find(&|r| !r.name.is_empty() && name_key(r.name) == target) {
+            return Some((t, i, "name"));
+        }
+    }
+    if let Some(champ) = me.champion_id.filter(|c| *c > 0) {
+        let count = one.iter().chain(two.iter()).filter(|r| r.champion_id == champ).count();
+        if count == 1 {
+            if let Some((t, i)) = find(&|r| r.champion_id == champ) {
+                return Some((t, i, "locked-in champion"));
+            }
+        }
+    }
+    None
+}
+
+pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result<LiveGameState, String> {
     let client = lcu_client();
     let resp = client
         .get(lcu_url(creds, "/lol-gameflow/v1/session"))
@@ -2080,6 +2135,7 @@ pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, 
                     history_games: 0,
                     premade_group: None,
                     badges: vec![],
+                    is_local: false,
                     live: None,
                 },
                 summoner_id: sid,
@@ -2092,7 +2148,6 @@ pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, 
     let mut team_one_raw = vec![];
     let mut team_two_raw = vec![];
     let mut my_team_is_one = true;
-    let mut team_resolved = false;
 
     if let Some(arr) = raw.get("gameData").and_then(|g| g.get("teamOne")).and_then(|t| t.as_array()) {
         team_one_raw = parse_players_raw(arr);
@@ -2103,34 +2158,28 @@ pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, 
 
     info!("Live game roster from LCU session: teamOne {}, teamTwo {}", team_one_raw.len(), team_two_raw.len());
 
-    // Resolve which team the local player is on. Try summoner_id first, then
-    // fall back to summoner-name matching (post-Riot-ID clients sometimes omit
-    // summoner_id entirely, leaving team detection inverted).
-    if let Some(sid) = my_summoner_id.filter(|s| *s > 0) {
-        if team_one_raw.iter().any(|r| r.summoner_id == sid) {
-            my_team_is_one = true;
-            team_resolved = true;
-        } else if team_two_raw.iter().any(|r| r.summoner_id == sid) {
-            my_team_is_one = false;
-            team_resolved = true;
+    // Resolve which team the local player is on: summoner id, PUUID, name,
+    // then the champion you locked in. A wrong guess here swapped the teams,
+    // and the overlay then showed matchup tips against your own ADC.
+    {
+        let entries = |raw: &[RawPlayer]| raw.iter().map(|r| (r.summoner_id, r.puuid.clone(), r.player.summoner_name.clone(), r.player.champion_id)).collect::<Vec<_>>();
+        let (e1, e2) = (entries(&team_one_raw), entries(&team_two_raw));
+        fn view(e: &[(i64, String, String, i64)]) -> Vec<RosterEntry<'_>> {
+            e.iter().map(|(s, p, n, c)| RosterEntry { summoner_id: *s, puuid: p, name: n, champion_id: *c }).collect()
         }
-    }
-    if !team_resolved && !my_name.is_empty() {
-        let target = my_name.split('#').next().unwrap_or(my_name).trim().to_lowercase();
-        let name_matches = |player: &LiveGamePlayer| {
-            let n = player.summoner_name.split('#').next().unwrap_or(&player.summoner_name).trim().to_lowercase();
-            !n.is_empty() && n == target
-        };
-        if team_one_raw.iter().any(|r| name_matches(&r.player)) {
-            my_team_is_one = true;
-            team_resolved = true;
-        } else if team_two_raw.iter().any(|r| name_matches(&r.player)) {
-            my_team_is_one = false;
-            team_resolved = true;
+        match find_local(&view(&e1), &view(&e2), me) {
+            Some((is_one, idx, how)) => {
+                my_team_is_one = is_one;
+                let team = if is_one { &mut team_one_raw } else { &mut team_two_raw };
+                team[idx].player.is_local = true;
+                info!("get_live_game: found you on team {} by {}", if is_one { "one" } else { "two" }, how);
+            }
+            None => log::warn!(
+                "get_live_game: could not find you in the roster (sid={:?}, puuid set: {}, name='{}', champion={:?}); \
+                 assuming team one until the game reports your team",
+                me.summoner_id, me.puuid.as_deref().is_some_and(|p| !p.is_empty()), me.name, me.champion_id
+            ),
         }
-    }
-    if !team_resolved {
-        log::warn!("get_live_game: could not resolve local player team (sid={:?}, name='{}') — defaulting to team_one", my_summoner_id, my_name);
     }
 
     // Mark enemy teams before merging
@@ -2402,11 +2451,15 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
     // The local player for the mistake trace. `activePlayer` is the only
     // place gold in hand is reported; `allPlayers` has death state and scores.
     let active = raw.get("activePlayer").unwrap_or(&serde_json::Value::Null);
-    let active_name = active.get("riotIdGameName")
+    let active_raw = active.get("riotIdGameName")
         .or_else(|| active.get("summonerName"))
         .and_then(|v| v.as_str())
-        .map(name_key)
-        .unwrap_or_default();
+        .unwrap_or("")
+        .to_string();
+    let active_name = name_key(&active_raw);
+    // The name used for "is this me": the app's, or the game's own when the
+    // client never gave the app one.
+    let my_name: &str = if my_name.trim().is_empty() { &active_raw } else { my_name };
     let mut my_trace: Option<crate::mistakes::TraceSample> = None;
 
     if let Some(players) = players {
@@ -2504,6 +2557,34 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
         }
     }
 
+    // The game itself says which team the active player is on. If the roster
+    // fetched at game start put you on the wrong side (it can only guess when
+    // the client gave no summoner id or name), swap allies and enemies.
+    let team_of = |n: &str| -> Option<String> {
+        let k = name_key(n);
+        if k.is_empty() { return None; }
+        player_teams.iter().find(|(name, _)| name_key(name) == k).map(|(_, t)| t.clone()).filter(|t| !t.is_empty())
+    };
+    let active_team = if active_name.is_empty() { None } else { team_of(&active_raw) };
+    if let Some(ref at) = active_team {
+        let (mut agree, mut disagree) = (0, 0);
+        for p in &live_state.allies {
+            match team_of(&p.summoner_name) { Some(t) if &t == at => agree += 1, Some(_) => disagree += 1, None => {} }
+        }
+        for p in &live_state.enemies {
+            match team_of(&p.summoner_name) { Some(t) if &t == at => disagree += 1, Some(_) => agree += 1, None => {} }
+        }
+        if disagree > agree {
+            std::mem::swap(&mut live_state.allies, &mut live_state.enemies);
+            log::warn!("live game: the game puts you on team {at}; swapped allies and enemies ({agree} agreed, {disagree} did not)");
+        }
+        if live_state.allies.iter().chain(live_state.enemies.iter()).any(|p| name_key(&p.summoner_name) == active_name) {
+            for p in live_state.allies.iter_mut().chain(live_state.enemies.iter_mut()) {
+                p.is_local = name_key(&p.summoner_name) == active_name;
+            }
+        }
+    }
+
     // Match live stats and positions to existing players by summoner name (case-insensitive)
     for player in live_state.allies.iter_mut().chain(live_state.enemies.iter_mut()) {
         let key = player_stats.keys()
@@ -2537,7 +2618,9 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
         .sum();
 
     // Figure out which team is "my team" for event labeling
-    let my_team = player_teams.get(my_name).cloned().unwrap_or_default();
+    let my_team = active_team.clone()
+        .or_else(|| team_of(my_name))
+        .unwrap_or_default();
 
     // Parse game events (objectives)
     let mut events = vec![];
@@ -3162,5 +3245,63 @@ mod eog_item_tests {
         let (items, trinket) = split_eog_items(arr.as_array(), &json!({}));
         assert_eq!(items, vec![3115, 3020]);
         assert_eq!(trinket, 0);
+    }
+}
+
+#[cfg(test)]
+mod find_local_tests {
+    use super::*;
+
+    fn e<'a>(sid: i64, puuid: &'a str, name: &'a str, champ: i64) -> RosterEntry<'a> {
+        RosterEntry { summoner_id: sid, puuid, name, champion_id: champ }
+    }
+    fn rosters() -> (Vec<RosterEntry<'static>>, Vec<RosterEntry<'static>>) {
+        (
+            vec![e(1, "p1", "Noxus Hand", 122), e(2, "p2", "Blind Monk", 64), e(3, "p3", "Void Hunter", 145)],
+            vec![e(4, "p4", "Steelwall", 86), e(5, "p5", "You", 131), e(6, "p6", "Rockets", 51)],
+        )
+    }
+
+    #[test]
+    fn summoner_id_first() {
+        let (a, b) = rosters();
+        let me = LocalIdentity { summoner_id: Some(5), ..Default::default() };
+        assert_eq!(find_local(&a, &b, &me), Some((false, 1, "summoner id")));
+    }
+
+    #[test]
+    fn puuid_when_there_is_no_summoner_id() {
+        let (a, b) = rosters();
+        let me = LocalIdentity { puuid: Some("p5".into()), ..Default::default() };
+        assert_eq!(find_local(&a, &b, &me), Some((false, 1, "PUUID")));
+    }
+
+    #[test]
+    fn name_ignores_tag_and_case() {
+        let (a, b) = rosters();
+        let me = LocalIdentity { name: "you#EUW".into(), ..Default::default() };
+        assert_eq!(find_local(&a, &b, &me), Some((false, 1, "name")));
+    }
+
+    #[test]
+    fn locked_in_champion_as_last_resort() {
+        // The case from the bug report: no id, no name; Diana was locked in.
+        let (a, b) = rosters();
+        let me = LocalIdentity { champion_id: Some(131), ..Default::default() };
+        assert_eq!(find_local(&a, &b, &me), Some((false, 1, "locked-in champion")));
+    }
+
+    #[test]
+    fn a_champion_on_both_teams_is_not_trusted() {
+        let a = vec![e(1, "p1", "A", 131)];
+        let b = vec![e(2, "p2", "B", 131)];
+        let me = LocalIdentity { champion_id: Some(131), ..Default::default() };
+        assert_eq!(find_local(&a, &b, &me), None);
+    }
+
+    #[test]
+    fn nothing_known_finds_nobody() {
+        let (a, b) = rosters();
+        assert_eq!(find_local(&a, &b, &LocalIdentity::default()), None);
     }
 }
