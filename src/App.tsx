@@ -127,6 +127,11 @@ interface PostGamePlayer {
   is_mvp: boolean;
   items: number[];
   phase_stats: PhaseStats[];
+  /** 0 or missing when the client did not report them (older builds). */
+  spell1_id?: number;
+  spell2_id?: number;
+  keystone_id?: number;
+  trinket?: number;
 }
 
 interface PhaseStats {
@@ -2766,6 +2771,15 @@ const OVERLAY_OPACITIES = [
   { value: "90", label: "90% (default)" }, { value: "100", label: "100% (solid)" },
 ];
 
+/** "build 23 · a1b2c3d · 2026-12-20" from GitHub Actions, "local build ·
+ *  2026-12-20" otherwise: tells installed builds apart at a glance. */
+const BUILD_LABEL = [
+  __BUILD_INFO__.run ? `build ${__BUILD_INFO__.run}` : "local build",
+  __BUILD_INFO__.sha,
+  __BUILD_INFO__.date,
+].filter(Boolean).join(" · ");
+const BUILD_LABEL_TITLE = "Build number = the GitHub Actions run that built it; the code is commit " + (__BUILD_INFO__.sha || "(local)");
+
 /** Settings live behind the gear instead of a toolbar row on every screen. */
 function SettingsMenu({ state, overlayPos, onOverlayPos }: {
   state: AppState; overlayPos: string; onOverlayPos: (p: string) => void;
@@ -2833,6 +2847,10 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
               <Select label="Region" value={state.region} options={REGIONS}
                 onChange={(region) => set("set_region", { region })} />
             </div>
+          </div>
+          <div className="settings-group settings-version" title={BUILD_LABEL_TITLE}>
+            <span>QueryLoL {__BUILD_INFO__.version}</span>
+            <span className="settings-row-hint">{BUILD_LABEL}</span>
           </div>
         </div>
       )}
@@ -6107,6 +6125,352 @@ function teamBests(players: PostGamePlayer[], metric: PgMetric) {
 }
 type TeamBests = ReturnType<typeof teamBests>;
 
+// --- Post-game scores (fork) ---
+// Category scores place you among all players in the game: each stat becomes
+// a z-score within the lobby, then a 0-100 value through the normal curve, so
+// 50 is the lobby middle. Stats that depend on role (CS for a support, vision
+// for a carry) are first divided by the role's multiplier, the same one the
+// role-average panel uses, so a jungler is not marked down for farming less
+// than a laner. The overall score uses the 1st-10th ranking's own score.
+type PgCat = "combat" | "farming" | "vision" | "survival";
+type RoleMultKey = keyof typeof ROLE_MULTIPLIERS["TOP"];
+interface PgStatDef {
+  label: string;
+  get: (p: PostGamePlayer, mins: number) => number | null;
+  fmt: (v: number) => string;
+  /** Counts toward the category score, divided by this role multiplier. */
+  score?: { mult?: RoleMultKey };
+  lower?: boolean;
+  /** Shown for context; neither better nor worse. */
+  neutral?: boolean;
+}
+const pgPct = (v: number) => `${Math.round(v * 100)}%`;
+const pgK = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v)));
+const pgKda = (p: PostGamePlayer) => (p.kills + p.assists) / Math.max(1, p.deaths);
+const pgEarly = (p: PostGamePlayer) => p.phase_stats?.find(ph => ph.phase.startsWith("Early"))?.cs_per_min ?? null;
+const PG_CATS: { key: PgCat; name: string; stats: PgStatDef[] }[] = [
+  { key: "combat", name: "Combat", stats: [
+    { label: "KDA ratio", get: p => pgKda(p), fmt: v => v.toFixed(1), score: { mult: "kda" } },
+    { label: "Kill participation", get: p => p.kill_participation, fmt: pgPct, score: { mult: "kp" } },
+    { label: "Damage per min", get: (p, m) => p.total_damage / m, fmt: v => Math.round(v).toLocaleString("en-US"), score: { mult: "dmg_share" } },
+    { label: "Damage share", get: p => p.damage_share, fmt: pgPct, score: { mult: "dmg_share" } },
+  ] },
+  { key: "farming", name: "Farming", stats: [
+    { label: "CS per min", get: (p, m) => p.cs / m, fmt: v => v.toFixed(1), score: { mult: "cs_min" } },
+    { label: "Gold per min", get: (p, m) => p.gold_earned / m, fmt: v => String(Math.round(v)), score: { mult: "gold_min" } },
+    { label: "CS/min, 0–14", get: p => pgEarly(p), fmt: v => v.toFixed(1) },
+    { label: "Gold earned", get: p => p.gold_earned, fmt: pgK },
+  ] },
+  { key: "vision", name: "Vision", stats: [
+    { label: "Vision per min", get: (p, m) => p.vision_score / m, fmt: v => v.toFixed(2), score: { mult: "vision_min" } },
+    { label: "Vision score", get: p => p.vision_score, fmt: v => String(Math.round(v)) },
+    { label: "Wards placed", get: p => p.wards_placed, fmt: v => String(Math.round(v)), score: { mult: "vision_min" } },
+    { label: "Wards cleared", get: p => p.wards_killed, fmt: v => String(Math.round(v)), score: { mult: "vision_min" } },
+  ] },
+  { key: "survival", name: "Survival", stats: [
+    { label: "Deaths", get: p => p.deaths, fmt: v => String(Math.round(v)), score: {}, lower: true },
+    { label: "Damage per death", get: p => p.damage_taken / Math.max(1, p.deaths), fmt: pgK, score: {} },
+    { label: "Self-mitigated", get: p => p.self_mitigated, fmt: pgK, score: {} },
+    { label: "Damage taken", get: p => p.damage_taken, fmt: pgK, neutral: true },
+  ] },
+];
+
+/** Standard normal CDF (Abramowitz-Stegun 7.1.26, error < 1.5e-7). */
+function normCdf(z: number): number {
+  const x = Math.abs(z) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * x);
+  const erf = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+  return z >= 0 ? (1 + erf) / 2 : (1 - erf) / 2;
+}
+
+/** Each value's place in the group as 0..1 (0.5 when everyone is level). */
+function lobbyPlaces(values: number[]): number[] {
+  const mean = values.reduce((a, b) => a + b, 0) / Math.max(1, values.length);
+  const sd = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, values.length));
+  return values.map(v => (sd > 0 ? normCdf((v - mean) / sd) : 0.5));
+}
+
+interface PgCompareRow { label: string; you: string; opp: string; youPct: number; oppPct: number; tone: "good" | "bad" | "even" | "neutral" }
+interface PgCategory { key: PgCat; name: string; score: number; ahead: number; judged: number; rows: PgCompareRow[] }
+interface PgScores {
+  overall: number;
+  rank: number;
+  players: number;
+  categories: PgCategory[];
+  /** The same-role enemy, or null: then rows compare with the lobby average. */
+  opponent: PostGamePlayer | null;
+}
+
+function postGameOpponent(stats: PostGameStats, local: PostGamePlayer): PostGamePlayer | null {
+  const role = normalizeRoleKey(local.position || "");
+  if (!role) return null;
+  for (const t of stats.teams) {
+    if (t.players.includes(local)) continue;
+    const opp = t.players.find(p => normalizeRoleKey(p.position || "") === role);
+    if (opp) return opp;
+  }
+  return null;
+}
+
+function postGameScores(stats: PostGameStats, ranking: Map<PostGamePlayer, { rank: number; score: number }>): PgScores | null {
+  const all = stats.teams.flatMap(t => t.players);
+  const local = all.find(p => p.is_local);
+  if (!local || all.length < 2) return null;
+  const mins = Math.max(1, stats.game_duration_secs / 60);
+  const opponent = postGameOpponent(stats, local);
+  const others = all.filter(p => p !== local);
+
+  const roleMult = (p: PostGamePlayer, key?: RoleMultKey) => {
+    const role = normalizeRoleKey(p.position || "");
+    return key && role ? ROLE_MULTIPLIERS[role][key] : 1;
+  };
+
+  const categories: PgCategory[] = PG_CATS.map(cat => {
+    const places: number[] = [];
+    const rows: PgCompareRow[] = [];
+    for (const def of cat.stats) {
+      if (def.score) {
+        const vals = all.map(p => (def.get(p, mins) ?? 0) / roleMult(p, def.score!.mult));
+        const at = lobbyPlaces(vals)[all.indexOf(local)];
+        places.push(def.lower ? 1 - at : at);
+      }
+      const you = def.get(local, mins);
+      if (you == null) continue;
+      let opp: number | null;
+      if (opponent) opp = def.get(opponent, mins);
+      else {
+        const vs = others.map(p => def.get(p, mins)).filter((v): v is number => v != null);
+        opp = vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : null;
+      }
+      if (opp == null) continue;
+      const max = Math.max(you, opp) || 1;
+      const better = def.lower ? you < opp : you > opp;
+      rows.push({
+        label: def.label, you: def.fmt(you), opp: def.fmt(opp),
+        youPct: (you / max) * 100, oppPct: (opp / max) * 100,
+        tone: def.neutral ? "neutral" : Math.abs(you - opp) < 1e-9 ? "even" : better ? "good" : "bad",
+      });
+    }
+    const judged = rows.filter(r => r.tone !== "neutral");
+    const score = places.length ? Math.round((places.reduce((a, b) => a + b, 0) / places.length) * 100) : 50;
+    return { key: cat.key, name: cat.name, score, ahead: judged.filter(r => r.tone === "good").length, judged: judged.length, rows };
+  });
+
+  const scores = all.map(p => ranking.get(p)?.score ?? 0);
+  const overall = Math.round(lobbyPlaces(scores)[all.indexOf(local)] * 100);
+  return { overall, rank: ranking.get(local)?.rank ?? 0, players: all.length, categories, opponent };
+}
+
+/** Short facts about your game, all read straight from the stats. */
+function postGameHighlights(stats: PostGameStats, oppName: string | null): { text: string; tone: "gold" | "good" | "info" | "bad" }[] {
+  const all = stats.teams.flatMap(t => t.players);
+  const local = all.find(p => p.is_local);
+  if (!local) return [];
+  const team = stats.teams.find(t => t.players.includes(local))!.players;
+  const opp = postGameOpponent(stats, local);
+  const mins = Math.max(1, stats.game_duration_secs / 60);
+  const top = (list: PostGamePlayer[], f: (p: PostGamePlayer) => number) => {
+    const best = Math.max(...list.map(f));
+    return best > 0 && f(local) === best && list.filter(p => f(p) === best).length === 1;
+  };
+  const out: { text: string; tone: "gold" | "good" | "info" | "bad" }[] = [];
+  const multis: [number, string][] = [[local.penta_kills, "Penta kill"], [local.quadra_kills, "Quadra kill"], [local.triple_kills, "Triple kill"], [local.double_kills, "Double kill"]];
+  for (const [n, label] of multis.filter(([n]) => n > 0).slice(0, 2)) out.push({ text: `${label} ×${n}`, tone: "gold" });
+  if (local.is_mvp) out.push({ text: "MVP of your team", tone: "gold" });
+  if (top(all, p => p.total_damage)) out.push({ text: "Most damage in the game", tone: "good" });
+  else if (top(team, p => p.total_damage)) out.push({ text: "Most damage on your team", tone: "good" });
+  if (top(team, p => p.kill_participation)) out.push({ text: "Highest kill participation on your team", tone: "good" });
+  if (top(all, p => p.cs)) out.push({ text: "Most CS in the game", tone: "good" });
+  if (top(all, p => p.vision_score)) out.push({ text: "Highest vision score in the game", tone: "good" });
+  if (top(team, p => p.self_mitigated)) out.push({ text: "Most damage mitigated on your team", tone: "good" });
+  if (opp && oppName) {
+    if (local.deaths < opp.deaths) out.push({ text: `Fewer deaths than ${oppName}`, tone: "good" });
+    if (local.total_damage > opp.total_damage) out.push({ text: `More damage than ${oppName}`, tone: "info" });
+    if (local.vision_score / mins < 0.7 * (opp.vision_score / mins)) out.push({ text: `Less vision than ${oppName}`, tone: "bad" });
+  }
+  if (local.deaths > 0 && top(team, p => p.deaths)) out.push({ text: "Most deaths on your team", tone: "bad" });
+  const order = { gold: 0, good: 1, info: 2, bad: 3 };
+  return out.sort((a, b) => order[a.tone] - order[b.tone]).slice(0, 7);
+}
+
+function scoreTone(score: number): "good" | "mid" | "bad" {
+  return score >= 70 ? "good" : score >= 50 ? "mid" : "bad";
+}
+
+function ScoreRing({ score, rank, players }: { score: number; rank: number; players: number }) {
+  const r = 26, c = 2 * Math.PI * r;
+  return (
+    <div className={`pg-score pg-score-${scoreTone(score)}`}
+      title="Overall score: how you played against the other players in this game, weighted by role. 50 is the middle of the lobby.">
+      <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
+        <circle cx="32" cy="32" r={r} className="pg-score-track" />
+        <circle cx="32" cy="32" r={r} className="pg-score-arc" strokeDasharray={`${(score / 100) * c} ${c}`} transform="rotate(-90 32 32)" />
+      </svg>
+      <span className="pg-score-num">{score}</span>
+      <span className="pg-score-text">
+        <span className="pg-score-label">Score</span>
+        {rank > 0 && <span className="pg-score-rank">{ordinal(rank)} of {players}</span>}
+      </span>
+    </div>
+  );
+}
+
+function PostGameHero({ stats, local, localTeam, scores, goalOutcome }: {
+  stats: PostGameStats; local: PostGamePlayer; localTeam: PostGameTeam; scores: PgScores | null; goalOutcome?: GoalOutcome;
+}) {
+  const champ = useChampionName(local.champion_id);
+  const [, setRunes] = useState(0);
+  useEffect(() => { loadRuneData().then(() => setRunes(1)); }, []);
+  const mins = Math.max(1, stats.game_duration_secs / 60);
+  const clock = `${Math.floor(stats.game_duration_secs / 60)}:${String(stats.game_duration_secs % 60).padStart(2, "0")}`;
+  const role = local.position ? POSITION_LABELS[local.position.toLowerCase()] || local.position : null;
+  const spells = [local.spell1_id ?? 0, local.spell2_id ?? 0].filter(id => SPELL_KEYS[id]);
+  const slots = [...local.items.slice(0, 6), ...Array(Math.max(0, 6 - local.items.length)).fill(0)];
+  const kda = pgKda(local);
+  const facts: { label: string; value: string; sub: string }[] = [
+    { label: "KDA", value: `${local.kills} / ${local.deaths} / ${local.assists}`, sub: local.deaths === 0 ? "Perfect" : kda.toFixed(1) },
+    { label: "CS", value: String(local.cs), sub: `${(local.cs / mins).toFixed(1)}/min` },
+    { label: "Damage", value: pgK(local.total_damage), sub: `${pgPct(local.damage_share)} of team` },
+    { label: "Kill part.", value: pgPct(local.kill_participation), sub: "" },
+    { label: "Vision", value: String(local.vision_score), sub: `${(local.vision_score / mins).toFixed(1)}/min` },
+    { label: "Gold", value: pgK(local.gold_earned), sub: `${Math.round(local.gold_earned / mins)}/min` },
+  ];
+  return (
+    <section className="pgh" aria-label="Your game">
+      <div className="pgh-portrait">
+        <ChampionIcon championId={local.champion_id} size={76} />
+        {local.champion_level > 0 && <span className="pgh-level" title="Champion level">{local.champion_level}</span>}
+      </div>
+      <div className="pgh-main">
+        <div className="pgh-titleline">
+          <h2 className={`pg-outcome ${localTeam.is_winner ? "win" : "loss"}`}>{localTeam.is_winner ? "Victory" : "Defeat"}</h2>
+          <span className="pg-outcome-meta">{[clock, champ?.name, role].filter(Boolean).join(" · ")}</span>
+        </div>
+        <div className="pgh-loadout">
+          {(spells.length > 0 || (local.keystone_id ?? 0) > 0) && (
+            <span className="pgh-spells">
+              {spells.map(id => <img key={id} src={spellIconUrl(id)} alt={SPELL_NAMES[id]} title={SPELL_NAMES[id]} />)}
+              {(local.keystone_id ?? 0) > 0 && <span className="pgh-keystone"><RuneIcon id={local.keystone_id!} size={26} /></span>}
+            </span>
+          )}
+          <span className="pgh-items">
+            {slots.map((id, i) => id > 0
+              ? <span key={i} className="pgh-item"><ItemIcon id={id} size={30} /></span>
+              : <span key={i} className="pgh-item is-empty" />)}
+            {(local.trinket ?? 0) > 0 && <span className="pgh-item is-trinket"><ItemIcon id={local.trinket!} size={30} /></span>}
+          </span>
+        </div>
+      </div>
+      {scores && <ScoreRing score={scores.overall} rank={scores.rank} players={scores.players} />}
+      <dl className="pgh-facts">
+        {facts.map(f => (
+          <div key={f.label}>
+            <dt>{f.label}</dt>
+            <dd>{f.value}{f.sub && <span>{f.sub}</span>}</dd>
+          </div>
+        ))}
+      </dl>
+      {(goalOutcome || local.is_mvp) && (
+        <span className="pgh-side">
+          {goalOutcome && <GoalResult outcome={goalOutcome} />}
+          {local.is_mvp && <span className="pg-outcome-badge"><Badge tone="gold">MVP of your team</Badge></span>}
+        </span>
+      )}
+    </section>
+  );
+}
+
+function PerformanceOverview({ scores }: { scores: PgScores }) {
+  const oppChamp = useChampionName(scores.opponent?.champion_id ?? null);
+  const oppName = scores.opponent ? oppChamp?.name ?? "your opponent" : "Lobby average";
+  const vs = scores.opponent ? oppName : "the lobby average";
+  return (
+    <section className="pgo" aria-label="Performance overview">
+      <div className="pgo-head">
+        <h3 className="pgo-title">Performance overview</h3>
+        <span className="pgo-hint">Scores place you among all {scores.players} players (50 is the middle). Bars compare you with {scores.opponent ? "your lane opponent" : "the lobby average"}.</span>
+        <span className="pgo-legend">
+          <span><i className="is-you" />You</span>
+          <span><i className="is-opp" />{oppName}</span>
+        </span>
+      </div>
+      <div className="pgo-grid">
+        {scores.categories.map(c => {
+          const tone = scoreTone(c.score);
+          const verdict = c.judged === 0 ? "" : c.ahead * 2 >= c.judged
+            ? `Ahead of ${vs} in ${c.ahead} of ${c.judged}`
+            : `Behind ${vs} in ${c.judged - c.ahead} of ${c.judged}`;
+          return (
+            <div key={c.key} className="pgo-card">
+              <div className="pgo-card-head">
+                <span className="pgo-card-name">
+                  <span>{c.name}</span>
+                  {verdict && <span className={`pgo-verdict is-${tone}`}>{verdict}</span>}
+                </span>
+                <span className={`pgo-score is-${tone}`}>{c.score}<small>/100</small></span>
+              </div>
+              <div className="pgo-scorebar"><span className={`is-${tone}`} style={{ width: `${c.score}%` }} /></div>
+              <div className="pgo-rows">
+                {c.rows.map(r => (
+                  <div key={r.label} className="pgo-row">
+                    <span className="pgo-label">{r.label}</span>
+                    <span className={`pgo-you is-${r.tone}`}>{r.you}</span>
+                    <span className="pgo-bars" aria-hidden="true">
+                      <span><i className="is-you" style={{ width: `${r.youPct}%` }} /></span>
+                      <span><i className="is-opp" style={{ width: `${r.oppPct}%` }} /></span>
+                    </span>
+                    <span className="pgo-opp">{r.opp}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function PhaseCard({ local, opponent }: { local: PostGamePlayer; opponent: PostGamePlayer | null }) {
+  const oppChamp = useChampionName(opponent?.champion_id ?? null);
+  if (!local.phase_stats?.length) return null;
+  return (
+    <section className="pg-card pg-phases" aria-label="By game phase">
+      <h3 className="pg-card-title">By game phase</h3>
+      <div className="pg-phase-grid pg-phase-head">
+        <span>Phase</span><span>CS/min</span><span>Gold/min</span><span>K / D / A</span>
+      </div>
+      {local.phase_stats.map(ph => {
+        const m = ph.phase.match(/^(\S+)\s*\((.*)\)$/);
+        const opp = opponent?.phase_stats?.find(o => o.phase === ph.phase);
+        const tone = opp ? (ph.cs_per_min > opp.cs_per_min ? "good" : ph.cs_per_min < opp.cs_per_min ? "bad" : "even") : "even";
+        return (
+          <div key={ph.phase} className="pg-phase-grid pg-phase-row">
+            <span className="pg-phase-name">{m ? m[1] : ph.phase}{m && <small>{m[2].replace("-", "–").replace("m", " min")}</small>}</span>
+            <span><b className={`is-${tone}`}>{ph.cs_per_min.toFixed(1)}</b>{opp && <small>{oppChamp?.name ?? "Opp."} {opp.cs_per_min.toFixed(1)}</small>}</span>
+            <span>{Math.round(ph.gold_per_min)}</span>
+            <span>{ph.kills} / {ph.deaths} / {ph.assists}</span>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function HighlightsCard({ stats, opponent }: { stats: PostGameStats; opponent: PostGamePlayer | null }) {
+  const oppName = useChampionName(opponent?.champion_id ?? null)?.name ?? null;
+  const items = postGameHighlights(stats, oppName);
+  if (items.length === 0) return null;
+  return (
+    <section className="pg-card" aria-label="Highlights">
+      <h3 className="pg-card-title">Highlights</h3>
+      <div className="pg-highlights">
+        {items.map(h => <span key={h.text} className={`pg-hl is-${h.tone}`}>{h.text}</span>)}
+      </div>
+    </section>
+  );
+}
+
 function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recordingError, goalOutcome }: {
   stats: PostGameStats; showBack?: boolean; onViewPlayer?: (puuid: string) => void;
   recording?: Recording; onWatch?: (rec: Recording, at?: number) => void;
@@ -6117,102 +6481,96 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
   const metricMax = Math.max(...stats.teams.flatMap(t => t.players.map(PG_METRIC[metric].get)), 1);
   const localTeam = stats.teams.find(t => t.players.some(p => p.is_local));
   const local = localTeam?.players.find(p => p.is_local);
-  const localChamp = useChampionName(local?.champion_id ?? null);
   const ranking = useMemo(() => rankPostGame(stats), [stats]);
-  const localRank = local ? ranking.get(local)?.rank : undefined;
-  const playerCount = stats.teams.reduce((s, t) => s + t.players.length, 0);
-  const mins = Math.floor(stats.game_duration_secs / 60);
-  const secs = String(stats.game_duration_secs % 60).padStart(2, "0");
+  const scores = useMemo(() => postGameScores(stats, ranking), [stats, ranking]);
+  const opponent = local ? postGameOpponent(stats, local) : null;
+  const mins = Math.max(1, stats.game_duration_secs / 60);
+  const openAt = (t: number) => recording && onWatch ? onWatch(recording, Math.max(0, t - 8 + (recording.offset_secs ?? 0))) : undefined;
 
   return (
     <div className="postgame-layout">
-      <div className="postgame-title-row">
-        {showBack && (
+      {showBack && (
+        <div className="pg-topbar">
           <button className="q-btn q-btn-secondary pg-back" onClick={() => invoke("back_to_lobby")}>&larr; Back</button>
-        )}
-        {localTeam ? (
-          <h2 className={`pg-outcome ${localTeam.is_winner ? "win" : "loss"}`}>{localTeam.is_winner ? "Victory" : "Defeat"}</h2>
-        ) : (
-          <h2 className="pg-outcome">Match summary</h2>
-        )}
-        <span className="pg-outcome-meta">
-          {[`${mins}:${secs}`, localChamp?.name, local?.position ? POSITION_LABELS[local.position.toLowerCase()] || local.position : null,
-            local ? `${local.kills} / ${local.deaths} / ${local.assists}` : null].filter(Boolean).join(" · ")}
-        </span>
-        {(goalOutcome || local?.is_mvp || localRank != null) && (
-          <span className="pg-outcome-side">
-            {goalOutcome && <GoalResult outcome={goalOutcome} />}
-            {localRank != null && playerCount > 1 && (
-              <span className="pg-outcome-badge"><Badge tone={localRank <= 3 ? "gold" : "neutral"}>{ordinal(localRank)} of {playerCount}</Badge></span>
-            )}
-            {local?.is_mvp && <span className="pg-outcome-badge"><Badge tone="gold">MVP of your team</Badge></span>}
-          </span>
-        )}
-      </div>
+        </div>
+      )}
+      {local && localTeam ? (
+        <PostGameHero stats={stats} local={local} localTeam={localTeam} scores={scores} goalOutcome={goalOutcome} />
+      ) : (
+        <div className="postgame-title-row"><h2 className="pg-outcome">Match summary</h2></div>
+      )}
       {recording && onWatch && <RecordingCard rec={recording} onWatch={onWatch} compact />}
       {!recording && recordingError && <RecordingNotice error={recordingError} />}
-      {local && local.position && (() => {
-        const opp = stats.teams.find(t => t !== localTeam)?.players.find(p => p.position === local.position);
-        return opp && opp.champion_id > 0
-          ? <PostGameMatchupNote yourId={local.champion_id} enemyId={opp.champion_id} />
-          : null;
-      })()}
 
-      <div className="pg-board-head">
-        <span className="q-label">Scoreboard <span className="pg-board-hint">· gold marks the best in each team</span></span>
-        <Segmented label="Bar metric" size="sm" value={metric} onChange={setMetric}
-          options={(Object.keys(PG_METRIC) as PgMetric[]).map(k => ({ value: k, label: PG_METRIC[k].label }))} />
+      {scores && <PerformanceOverview scores={scores} />}
+
+      <div className="pg-main-row">
+        <div className="pg-board">
+          <div className="pg-board-head">
+            <span className="q-label">Scoreboard <span className="pg-board-hint">· gold marks the best in each team</span></span>
+            <Segmented label="Bar metric" size="sm" value={metric} onChange={setMetric}
+              options={(Object.keys(PG_METRIC) as PgMetric[]).map(k => ({ value: k, label: PG_METRIC[k].label }))} />
+          </div>
+          <div className="postgame-teams">
+            {sorted.map((team, ti) => {
+              const players = [...team.players].sort(
+                (a, b) => (POS_ORDER[a.position] ?? 9) - (POS_ORDER[b.position] ?? 9)
+              );
+              const bests = teamBests(players, metric);
+              return (
+                <section key={ti} className={`postgame-team ${team === localTeam ? "is-ally" : "is-enemy"}`}>
+                  <div className="pg-grid pg-col-headers" role="row">
+                    <span className={`postgame-result ${team.is_winner ? "win" : "loss"}`}>
+                      {team === localTeam ? "Your team" : "Enemy team"} · {team.is_winner ? "Victory" : "Defeat"}
+                      <span className="postgame-team-kda">
+                        {players.reduce((s, p) => s + p.kills, 0)} / {players.reduce((s, p) => s + p.deaths, 0)} / {players.reduce((s, p) => s + p.assists, 0)}
+                        {" · "}{formatNumber(players.reduce((s, p) => s + p.gold_earned, 0))} gold
+                      </span>
+                    </span>
+                    <span>KDA</span>
+                    <span>CS</span>
+                    <span>{PG_METRIC[metric].label}</span>
+                    <span className="pg-num">Gold</span>
+                    <span className="pg-num">Vision</span>
+                  </div>
+                  {players.map((p, pi) => (
+                    <PostGameRow key={pi} player={p} metric={metric} metricMax={metricMax} bests={bests} mins={mins}
+                      onViewPlayer={onViewPlayer} rank={ranking.get(p)?.rank} />
+                  ))}
+                </section>
+              );
+            })}
+          </div>
+        </div>
+        <aside className="pg-aside">
+          <MistakesPanel mistakes={stats.mistakes?.length ? stats.mistakes : recording?.mistakes ?? []}
+            onOpen={recording && onWatch ? openAt : undefined} />
+          {local && opponent && opponent.champion_id > 0 && (
+            <PostGameMatchupNote yourId={local.champion_id} enemyId={opponent.champion_id} />
+          )}
+        </aside>
       </div>
-      <div className="postgame-teams">
-        {sorted.map((team, ti) => {
-          const players = [...team.players].sort(
-            (a, b) => (POS_ORDER[a.position] ?? 9) - (POS_ORDER[b.position] ?? 9)
-          );
-          const bests = teamBests(players, metric);
-          return (
-            <section key={ti} className="postgame-team">
-              <div className="pg-grid pg-col-headers" role="row">
-                <span className={`postgame-result ${team.is_winner ? "win" : "loss"}`}>
-                  {team.is_winner ? "Victory" : "Defeat"}
-                  <span className="postgame-team-kda">
-                    {players.reduce((s, p) => s + p.kills, 0)} / {players.reduce((s, p) => s + p.deaths, 0)} / {players.reduce((s, p) => s + p.assists, 0)}
-                  </span>
-                </span>
-                <span>KDA</span>
-                <span>{PG_METRIC[metric].label}</span>
-                <span title="Share of the team's damage">Share</span>
-                <span title="Kill participation">KP</span>
-                <span>CS</span>
-                <span>Vision</span>
-                <span>Gold</span>
-                <span className="pg-h-items">Items</span>
-              </div>
-              {players.map((p, pi) => (
-                <PostGameRow key={pi} player={p} metric={metric} metricMax={metricMax} bests={bests} onViewPlayer={onViewPlayer} rank={ranking.get(p)?.rank} />
-              ))}
-            </section>
-          );
-        })}
-      </div>
 
-      <MistakesPanel mistakes={stats.mistakes?.length ? stats.mistakes : recording?.mistakes ?? []}
-        onOpen={recording && onWatch ? (t) => onWatch(recording, Math.max(0, t - 8 + (recording.offset_secs ?? 0))) : undefined} />
-
-      {stats.gold_timeline.length > 0 && (
-        <GoldDiffTimeline timeline={stats.gold_timeline} deaths={stats.death_events} duration={stats.game_duration_secs}
-          onDeath={recording && onWatch ? (t) => onWatch(recording, Math.max(0, t - 8 + (recording.offset_secs ?? 0))) : undefined} />
+      {local && (
+        <div className="pg-cards-row">
+          <PhaseCard local={local} opponent={opponent} />
+          <HighlightsCard stats={stats} opponent={opponent} />
+        </div>
       )}
 
       <DamageProfilePanel stats={stats} />
 
       {/* Unified performance panel (vs role-elo benchmark + phase trends) */}
-      {stats.game_duration_secs > 0 && (() => {
-        const local = stats.teams.flatMap(t => t.players).find(p => p.is_local);
-        if (!local || !local.rank) return null;
+      {stats.game_duration_secs > 0 && local && local.rank && (() => {
         const tier = local.rank.split(" ")[0];
         if (!tier || !ELO_BENCHMARKS[tier.toUpperCase()]) return null;
         return <PerformancePanel player={local} duration={stats.game_duration_secs} tier={tier} phases={local.phase_stats} />;
       })()}
+
+      {stats.gold_timeline.length > 0 && (
+        <GoldDiffTimeline timeline={stats.gold_timeline} deaths={stats.death_events} duration={stats.game_duration_secs}
+          onDeath={recording && onWatch ? openAt : undefined} />
+      )}
     </div>
   );
 }
@@ -6324,32 +6682,38 @@ function ordinal(n: number): string {
   return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 }
 
-function PostGameRow({ player: p, metric, metricMax, bests, onViewPlayer, rank }: {
-  player: PostGamePlayer; metric: PgMetric; metricMax: number; bests: TeamBests; onViewPlayer?: (puuid: string) => void;
-  rank?: number;
+function PostGameRow({ player: p, metric, metricMax, bests, mins, onViewPlayer, rank }: {
+  player: PostGamePlayer; metric: PgMetric; metricMax: number; bests: TeamBests; mins: number;
+  onViewPlayer?: (puuid: string) => void; rank?: number;
 }) {
   const champInfo = useChampionName(p.champion_id);
-  const ratio = (p.kills + p.assists) / Math.max(1, p.deaths);
+  const ratio = pgKda(p);
   const kda = p.deaths === 0 ? "Perfect" : ratio.toFixed(1);
   const m = PG_METRIC[metric];
   const value = m.get(p);
   const best = (v: number, b: number) => (v === b && b > 0 ? "pg-best" : "");
   const multi = p.penta_kills > 0 ? "Penta" : p.quadra_kills > 0 ? "Quadra" : p.triple_kills > 0 ? "Triple" : null;
+  const slots = [...p.items.slice(0, 6), ...Array(Math.max(0, 6 - p.items.length)).fill(0)];
 
   return (
     <div className={`pg-grid postgame-row ${p.is_local ? "postgame-row-local" : ""}`} role="row">
+      <span className="pg-place">
+        {rank != null && (
+          <span className={`pg-rank pg-rank-${rank <= 3 ? rank : "n"}`} title={`Ranked ${ordinal(rank)} of all players on how they played`}>
+            {ordinal(rank)}
+          </span>
+        )}
+      </span>
       <div className="pg-player">
-        <ChampionIcon championId={p.champion_id} size={36} />
+        <span className="pg-avatar">
+          <ChampionIcon championId={p.champion_id} size={36} />
+          {p.champion_level > 0 && <span className="pg-avatar-level" title="Champion level">{p.champion_level}</span>}
+        </span>
         <div className="pg-player-info">
           <span className="pg-player-line">
             <span className={`pg-player-name ${onViewPlayer ? "pg-player-link" : ""}`} onClick={(e) => { if (onViewPlayer && p.puuid) { e.stopPropagation(); onViewPlayer(p.puuid); } }}>
               {p.summoner_name !== "Unknown" ? p.summoner_name : (champInfo?.name || "Unknown")}
             </span>
-            {rank != null && (
-              <span className={`pg-rank pg-rank-${rank <= 3 ? rank : "n"}`} title={`Ranked ${ordinal(rank)} of all players on how they played`}>
-                {ordinal(rank)}
-              </span>
-            )}
             {p.is_mvp && <Badge tone="gold">MVP</Badge>}
             {multi && <Badge tone="neutral">{multi}</Badge>}
           </span>
@@ -6360,30 +6724,30 @@ function PostGameRow({ player: p, metric, metricMax, bests, onViewPlayer, rank }
           </span>
         </div>
       </div>
+      <div className="pg-items-row">
+        {slots.map((id, ii) => (
+          <div key={ii} className={`pg-item ${id > 0 ? "" : "is-empty"}`}>{id > 0 && <ItemIcon id={id} size={21} />}</div>
+        ))}
+        {(p.trinket ?? 0) > 0 && <div className="pg-item is-trinket"><ItemIcon id={p.trinket!} size={21} /></div>}
+      </div>
       <div className="pg-col-kda">
         <span className={`pg-kda ${best(ratio, bests.kda)}`}>{p.kills} / {p.deaths} / {p.assists}</span>
-        <span className="pg-kda-ratio">{kda} KDA</span>
+        <span className="pg-kda-ratio">
+          {kda} KDA · <span className={best(p.kill_participation, bests.kp)} title="Kill participation">{(p.kill_participation * 100).toFixed(0)}% KP</span>
+        </span>
       </div>
-      <div className="pg-col-dmg">
+      <div className="pg-col-kda">
+        <span className={`pg-stat ${best(p.cs, bests.cs)}`}>{p.cs}</span>
+        <span className="pg-kda-ratio">{(p.cs / mins).toFixed(1)}/min</span>
+      </div>
+      <div className="pg-col-dmg" title={metric === "damage" ? `${(p.damage_share * 100).toFixed(0)}% of the team's damage` : undefined}>
         <span className={`pg-stat ${best(value, bests.metric)}`}>{m.fmt(value)}</span>
         <div className="pg-dmg-bar">
           <div className={`pg-dmg-fill ${best(value, bests.metric) ? "is-best" : ""}`} style={{ width: `${(value / metricMax) * 100}%` }} />
         </div>
       </div>
-      <span className={`pg-stat ${best(p.damage_share, bests.share)}`}>{(p.damage_share * 100).toFixed(0)}%</span>
-      <span className={`pg-stat ${best(p.kill_participation, bests.kp)}`}>{(p.kill_participation * 100).toFixed(0)}%</span>
-      <span className={`pg-stat ${best(p.cs, bests.cs)}`}>{p.cs}</span>
-      <span className={`pg-stat ${best(p.vision_score, bests.vision)}`} title={`Placed: ${p.wards_placed} | Killed: ${p.wards_killed}`}>{p.vision_score}</span>
-      <span className={`pg-stat ${best(p.gold_earned, bests.gold)}`}>{formatNumber(p.gold_earned)}</span>
-      <div className="pg-col-items">
-        <div className="pg-items-row">
-          {p.items.map((id, ii) => (
-            <div key={ii} className="pg-item">
-              <ItemIcon id={id} size={24} />
-            </div>
-          ))}
-        </div>
-      </div>
+      <span className={`pg-stat pg-num ${best(p.gold_earned, bests.gold)}`}>{formatNumber(p.gold_earned)}</span>
+      <span className={`pg-stat pg-num ${best(p.vision_score, bests.vision)}`} title={`Wards placed: ${p.wards_placed} · cleared: ${p.wards_killed}`}>{p.vision_score}</span>
     </div>
   );
 }

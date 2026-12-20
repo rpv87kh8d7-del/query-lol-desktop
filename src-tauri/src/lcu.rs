@@ -706,6 +706,19 @@ pub async fn apply_item_set(
     write_item_sets(creds, summoner_id, vec![(champion_id, set)]).await.map(|_| ())
 }
 
+/// The end-of-game block's items, split into the six item slots and the
+/// trinket. The player-level array lists ITEM0..ITEM6 in slot order, with the
+/// trinket last; older clients only report the ITEMn stats.
+fn split_eog_items(arr: Option<&Vec<serde_json::Value>>, stats: &serde_json::Value) -> (Vec<i64>, i64) {
+    let slots: Vec<i64> = match arr {
+        Some(arr) => arr.iter().map(|v| v.as_i64().unwrap_or(0)).collect(),
+        None => (0..7).map(|i| stats.get(&format!("ITEM{}", i)).and_then(|v| v.as_i64()).unwrap_or(0)).collect(),
+    };
+    let items = slots.iter().take(6).copied().filter(|&id| id > 0).collect();
+    let trinket = slots.get(6).copied().unwrap_or(0).max(0);
+    (items, trinket)
+}
+
 pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameStats, String> {
     let client = lcu_client();
     let resp = client
@@ -755,15 +768,8 @@ pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameSta
                     .next()
                     .unwrap_or("Unknown");
 
-                    // Items: try player-level array first, then stats ITEM0-ITEM5
-                    let items: Vec<i64> = rp.get("items")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| arr.iter().filter_map(|v| v.as_i64()).filter(|&id| id > 0).collect())
-                        .unwrap_or_else(|| {
-                            (0..6).filter_map(|i| {
-                                stats.get(&format!("ITEM{}", i)).and_then(|v| v.as_i64()).filter(|&id| id > 0)
-                            }).collect()
-                        });
+                    // Items: try player-level array first, then stats ITEM0-ITEM6.
+                    let (items, trinket) = split_eog_items(rp.get("items").and_then(|v| v.as_array()), stats);
 
                     let position = normalize_position(
                         rp.get("detectedTeamPosition")
@@ -817,6 +823,10 @@ pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameSta
                         is_mvp: false,
                         items,
                         phase_stats: vec![],
+                        spell1_id: rp.get("spell1Id").and_then(|v| v.as_i64()).unwrap_or(0),
+                        spell2_id: rp.get("spell2Id").and_then(|v| v.as_i64()).unwrap_or(0),
+                        keystone_id: stat_i64(stats, &["PERK0", "perk0"]),
+                        trinket,
                     });
                 }
             }
@@ -1643,6 +1653,7 @@ pub async fn get_match_details(creds: &LcuCredentials, game_id: i64) -> Result<P
             let items: Vec<i64> = (0..6).filter_map(|i| {
                 stats.get(&format!("item{}", i)).and_then(|v| v.as_i64()).filter(|&id| id > 0)
             }).collect();
+            let trinket = stat_i64(stats, &["item6"]);
 
             let timeline = p.get("timeline").unwrap_or(&serde_json::Value::Null);
             let lane = timeline.get("lane").and_then(|v| v.as_str()).unwrap_or("");
@@ -1703,6 +1714,10 @@ pub async fn get_match_details(creds: &LcuCredentials, game_id: i64) -> Result<P
                 is_mvp: false,
                 items,
                 phase_stats: vec![],
+                spell1_id: p.get("spell1Id").and_then(|v| v.as_i64()).unwrap_or(0),
+                spell2_id: p.get("spell2Id").and_then(|v| v.as_i64()).unwrap_or(0),
+                keystone_id: stat_i64(stats, &["perk0"]),
+                trinket,
             };
 
             player.mvp_score = kills as f64 * 4.0
@@ -3103,5 +3118,35 @@ mod item_set_tests {
     fn uid_is_stable_and_uuid_shaped() {
         assert_eq!(item_set_uid(103), "51756572-794c-6f4c-0000-000000000067");
         assert_eq!(item_set_uid(103).len(), 36);
+    }
+}
+
+#[cfg(test)]
+mod eog_item_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn player_array_splits_out_the_trinket() {
+        let arr = json!([3115, 3020, 0, 4645, 0, 3157, 3364]);
+        let (items, trinket) = split_eog_items(arr.as_array(), &json!({}));
+        assert_eq!(items, vec![3115, 3020, 4645, 3157]);
+        assert_eq!(trinket, 3364);
+    }
+
+    #[test]
+    fn falls_back_to_item_stats() {
+        let stats = json!({ "ITEM0": 3115, "ITEM1": 0, "ITEM2": 3020, "ITEM6": 3340 });
+        let (items, trinket) = split_eog_items(None, &stats);
+        assert_eq!(items, vec![3115, 3020]);
+        assert_eq!(trinket, 3340);
+    }
+
+    #[test]
+    fn six_slot_array_has_no_trinket() {
+        let arr = json!([3115, 3020]);
+        let (items, trinket) = split_eog_items(arr.as_array(), &json!({}));
+        assert_eq!(items, vec![3115, 3020]);
+        assert_eq!(trinket, 0);
     }
 }

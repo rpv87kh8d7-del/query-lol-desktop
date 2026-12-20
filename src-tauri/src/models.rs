@@ -231,6 +231,16 @@ pub struct PostGamePlayer {
     pub is_mvp: bool,
     pub items: Vec<i64>,
     pub phase_stats: Vec<PhaseStats>,
+    /// Summoner spells, keystone rune and trinket, for the post-game hero.
+    /// 0 when the client did not report them.
+    #[serde(default)]
+    pub spell1_id: i64,
+    #[serde(default)]
+    pub spell2_id: i64,
+    #[serde(default)]
+    pub keystone_id: i64,
+    #[serde(default)]
+    pub trinket: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

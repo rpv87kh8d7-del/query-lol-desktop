@@ -161,6 +161,8 @@
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-row-label { font-size: 13px; font-weight: 600; }
 .settings-row-hint { font-size: 12px; font-weight: 500; color: var(--text-muted); margin-left: 4px; }
+.settings-version { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 8px; padding-top: 10px; padding-bottom: 12px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.settings-version .settings-row-hint { margin-left: 0; font-variant-numeric: tabular-nums; }
 .rank-iron { color: #8a8a8a; background: rgba(138,138,138,0.12); }
 .rank-bronze { color: #b08d57; background: rgba(176,141,87,0.12); }
 .rank-silver { color: #a0b0c0; background: rgba(160,176,192,0.12); }
@@ -1424,8 +1426,12 @@
 /* One grid for headers and rows so the columns always line up. */
 .pg-grid {
   display: grid; align-items: center; gap: 10px;
-  grid-template-columns: minmax(220px, 1.6fr) 96px 150px repeat(5, 58px) minmax(150px, 1fr);
+  /* place · player · items · KDA · CS · bar metric · gold · vision */
+  grid-template-columns: 38px minmax(170px, 1.4fr) 172px 112px 58px minmax(90px, 1fr) 48px 44px;
 }
+.pg-col-headers .postgame-result { grid-column: span 3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.postgame-row .pg-kda-ratio { white-space: nowrap; }
+.pg-num { text-align: right; }
 .pg-col-headers {
   padding: 12px 18px 8px; font-size: 11px; font-weight: 600; color: var(--text-muted);
 }
@@ -1469,10 +1475,131 @@
 .pg-dmg-fill { height: 100%; background: #4a5d73; border-radius: 2px; transition: width .3s ease; }
 .pg-dmg-fill.is-best { background: var(--accent-gold); }
 
-.pg-col-items { display: flex; justify-content: flex-end; }
 .pg-items-row { display: flex; gap: 3px; }
-.pg-item { width: 24px; height: 24px; border-radius: 5px; overflow: hidden; background: var(--surface-sunken); }
+.pg-item { width: 21px; height: 21px; border-radius: 5px; overflow: hidden; background: var(--surface-sunken); flex: none; }
 .pg-item img { width: 100%; height: 100%; display: block; }
+.pg-item.is-empty { background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
+.pg-item.is-trinket { border-radius: 50%; margin-left: 2px; }
+.pg-place { display: flex; }
+.pg-avatar { position: relative; flex: none; width: 36px; height: 36px; }
+.pg-avatar-level {
+  position: absolute; right: -5px; bottom: -5px; min-width: 16px; height: 16px; padding: 0 3px; box-sizing: border-box;
+  border-radius: 8px; background: var(--bg-primary); border: 1px solid var(--border-strong);
+  display: flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 800; color: var(--text-secondary);
+}
+.postgame-team.is-ally .postgame-result::before, .postgame-team.is-enemy .postgame-result::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: 1px;
+}
+.postgame-team.is-ally .postgame-result::before { background: var(--ally); }
+.postgame-team.is-enemy .postgame-result::before { background: var(--enemy); }
+
+/* --- Post-game A+ (fork): hero, score, performance overview, cards --- */
+.pg-topbar { display: flex; margin-bottom: 12px; }
+.pgh {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 18px 24px; margin-bottom: 16px;
+  padding: 20px 24px; border-radius: 16px; border: 1px solid var(--border);
+  background: linear-gradient(180deg, #121b26, var(--bg-card));
+}
+.pgh-portrait { position: relative; flex: none; width: 76px; height: 76px; }
+.pgh-portrait img, .pgh-portrait .champ-icon-empty { border-radius: 18px; box-shadow: 0 0 0 2px var(--accent-gold); }
+.pgh-level {
+  position: absolute; right: -7px; bottom: -7px; min-width: 24px; height: 24px; padding: 0 4px; box-sizing: border-box;
+  border-radius: 12px; background: var(--bg-primary); border: 2px solid var(--accent-gold);
+  display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800;
+}
+.pgh-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pgh-titleline { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.pgh .pg-outcome { font-size: 34px; }
+.pgh-loadout { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pgh-spells { display: flex; align-items: center; gap: 4px; padding-right: 10px; border-right: 1px solid var(--border-strong); }
+.pgh-spells img { width: 26px; height: 26px; border-radius: 6px; display: block; }
+.pgh-keystone { display: flex; width: 26px; height: 26px; border-radius: 50%; overflow: hidden; background: var(--surface-sunken); }
+.pgh-keystone img { width: 26px !important; height: 26px !important; display: block; }
+.pgh-items { display: flex; gap: 4px; }
+.pgh-item { width: 30px; height: 30px; border-radius: 6px; overflow: hidden; background: var(--surface-sunken); flex: none; }
+.pgh-item img { display: block; }
+.pgh-item.is-empty { background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); }
+.pgh-item.is-trinket { border-radius: 50%; margin-left: 4px; }
+.pgh-facts { display: grid; grid-template-columns: repeat(3, minmax(92px, auto)); gap: 10px 24px; margin: 0; }
+.pgh-facts dt { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.pgh-facts dd { margin: 2px 0 0; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pgh-facts dd span { margin-left: 6px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.pgh-side { margin-left: auto; display: inline-flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+
+.pg-score { position: relative; display: flex; align-items: center; gap: 10px; flex: none; }
+.pg-score svg { display: block; }
+.pg-score-track { fill: none; stroke: var(--surface-3); stroke-width: 6; }
+.pg-score-arc { fill: none; stroke-width: 6; stroke-linecap: round; transition: stroke-dasharray .6s ease; }
+.pg-score-num {
+  position: absolute; left: 0; top: 0; width: 64px; height: 64px; display: flex; align-items: center; justify-content: center;
+  font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums;
+}
+.pg-score-text { display: flex; flex-direction: column; gap: 2px; }
+.pg-score-label { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.pg-score-rank { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.pg-score-good .pg-score-arc { stroke: var(--positive); } .pg-score-good .pg-score-num { color: var(--positive); }
+.pg-score-mid .pg-score-arc { stroke: var(--accent-gold); } .pg-score-mid .pg-score-num { color: var(--accent-gold-text); }
+.pg-score-bad .pg-score-arc { stroke: var(--negative); } .pg-score-bad .pg-score-num { color: var(--negative); }
+
+.pgo { margin: 16px 0; display: flex; flex-direction: column; gap: 10px; }
+.pgo-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.pgo-title { margin: 0; font-size: 16px; font-weight: 700; }
+.pgo-hint { font-size: 12px; color: var(--text-secondary); }
+.pgo-legend { margin-left: auto; display: flex; gap: 14px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.pgo-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.pgo-legend i { display: inline-block; width: 10px; height: 4px; border-radius: 2px; }
+.pgo .is-you { background: var(--ally); }
+.pgo .is-opp { background: var(--enemy); }
+.pgo-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1100px) { .pgo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.pgo-card {
+  display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg);
+}
+.pgo-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.pgo-card-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pgo-card-name > span:first-child { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-secondary); }
+.pgo-verdict { font-size: 12px; font-weight: 600; }
+.pgo-score { font-size: 28px; line-height: 1; font-weight: 800; font-variant-numeric: tabular-nums; }
+.pgo-score small { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.pgo .is-good { color: var(--positive); } .pgo .is-mid { color: var(--accent-gold-text); } .pgo .is-bad { color: var(--negative); }
+.pgo-scorebar { height: 5px; border-radius: 3px; background: var(--surface-sunken); overflow: hidden; }
+.pgo-scorebar span { display: block; height: 100%; border-radius: 3px; }
+.pgo-scorebar .is-good { background: var(--positive); } .pgo-scorebar .is-mid { background: var(--accent-gold); } .pgo-scorebar .is-bad { background: var(--negative); }
+.pgo-rows { display: flex; flex-direction: column; gap: 8px; }
+.pgo-row { display: grid; grid-template-columns: minmax(0, 1fr) 46px 44px 42px; align-items: center; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.pgo-label { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pgo-you { text-align: right; font-weight: 700; color: var(--text-primary); }
+.pgo-you.is-neutral, .pgo-you.is-even { color: var(--text-primary); }
+.pgo-opp { color: var(--text-muted); }
+.pgo-bars { display: flex; flex-direction: column; gap: 3px; }
+.pgo-bars > span { height: 4px; border-radius: 2px; background: var(--surface-sunken); }
+.pgo-bars i { display: block; height: 100%; border-radius: 2px; }
+
+.pg-main-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.pg-board { flex: 999 1 760px; min-width: 0; }
+.pg-aside { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.pg-aside:empty { display: none; }
+.pg-aside .mst-panel { margin-top: 0; }
+.pg-aside .pg-note { margin-bottom: 0; }
+
+.pg-cards-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-top: 16px; }
+.pg-cards-row:empty { display: none; }
+.pg-card { padding: 16px 18px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); display: flex; flex-direction: column; gap: 10px; }
+.pg-card-title { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-secondary); }
+.pg-phase-grid { display: grid; grid-template-columns: minmax(0, 1fr) 90px 70px 76px; gap: 8px; align-items: baseline; font-variant-numeric: tabular-nums; }
+.pg-phase-grid > span:not(:first-child) { text-align: right; }
+.pg-phase-head { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.pg-phase-row { padding-top: 8px; border-top: 1px solid var(--surface-2); font-size: 13px; font-weight: 600; }
+.pg-phase-row small { display: block; font-size: 11px; font-weight: 500; color: var(--text-muted); }
+.pg-phase-name { font-weight: 700; }
+.pg-phase-row .is-good { color: var(--positive); } .pg-phase-row .is-bad { color: var(--negative); }
+.pg-highlights { display: flex; flex-wrap: wrap; gap: 8px; }
+.pg-hl { display: inline-flex; align-items: center; padding: 6px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+.pg-hl.is-gold { background: var(--accent-gold-soft); color: var(--accent-gold-text); }
+.pg-hl.is-good { background: var(--positive-soft); color: var(--positive); }
+.pg-hl.is-info { background: rgba(111,182,255,.13); color: #8fc6ff; }
+.pg-hl.is-bad { background: var(--negative-soft); color: var(--negative); }
 
 /* Post-game panels below the scoreboard share one surface and title style. */
 .postgame-layout .gold-timeline-panel, .postgame-layout .perf-panel, .postgame-layout .dprof-card {

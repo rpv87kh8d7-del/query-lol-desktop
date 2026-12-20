@@ -36,6 +36,10 @@ All of these are shown only while TAB is held; nothing pops up on its own.
 - **Elder only after Dragon Soul.** The timer called the next dragon "Elder" after four drakes in total, counting both teams. Elder only spawns once one team has four. It is now counted per team, and Elder is timed 6:00 after the soul drake or the last Elder (normal drakes stay at 5:00). If a drake's killer is unknown and it might have been the soul drake, it says "Dragon".
 
 ### Post-game summary
+- **New layout with more stats.** The summary opens with your game at a glance: champion portrait with level, summoner spells and keystone, your six items and trinket, KDA, CS, damage share, kill participation, vision and gold (each with its per-minute or share figure), your goal result and an **overall score** next to Victory, a ring from 0 to 100 with your place ("3rd of 10"). The score is the 1st-10th ranking's own score, placed against the other players in the game (50 is the middle of the lobby).
+- **Performance overview.** Four cards, Combat, Farming, Vision and Survival, each with a score from 0 to 100 and four stats as bars against your lane opponent (or the lobby average when there is no opponent in your role, e.g. ARAM), plus how many of them you won. The scores place you among all players in the game; stats that depend on role (CS, vision, damage share, KDA, kill participation, gold) are first adjusted by the same role multipliers as the role-average panel, so a jungler is not marked down for farming less than a laner. "Damage taken" is shown for context and counts neither way.
+- **Scoreboard with icons.** Each row has the player's place, champion icon with level, all six item slots plus trinket, KDA with KDA ratio and kill participation, CS with CS/min, the bar metric (damage, gold or vision), gold and vision. Mistakes to review and your matchup note sit beside it.
+- **By game phase and highlights.** CS/min (against your lane opponent), gold/min and K/D/A for early, mid and late game, and highlights read from the stats (multikills, MVP, most damage, CS or vision, fewer deaths or less vision than your opponent). The damage profile, the role-average panel and the gold advantage graph follow below, the graph last.
 - **Back stays back.** Leaving the game summary with Back while the client was still on its post-game screen reopened the summary within a second. It now stays closed until the client leaves the post-game screen; the next game's summary opens as usual, and this game's summary can still be opened from match history.
 
 ### Recording (Windows)
@@ -55,8 +59,9 @@ The in-game features that can conflict with Riot's third-party rules (enemy summ
 ### Build and release
 - **Update check disabled.** The in-app updater points at the original's releases and would install its build over this one.
 - **No updater artifacts.** The build no longer needs the original's private signing key, so GitHub Actions builds the fork as is.
-- **Version 0.28.1**, so the fork's installer is told apart from the original's 0.28.0.
-- **Unit tests** for the item set, rune page, playstyle badge and recording back-pressure logic (`cd src-tauri && cargo test item_set`, `cargo test badges` and `cargo test gate`).
+- **Version and build in Settings.** The bottom of Settings shows the version and which GitHub build it is, e.g. `QueryLoL 0.28.3 · build 24 · a1b2c3d · 2026-12-20` (build number = the Actions run, then the commit and build date; a local build says "local build"). The log file starts with the same line.
+- **Version 0.28.3** (0.28.1 and up are this fork), so the fork's installer is told apart from the original's 0.28.0.
+- **Unit tests** for the item set, rune page, playstyle badge, recording back-pressure and end-of-game item logic (`cd src-tauri && cargo test item_set`, `cargo test badges`, `cargo test gate` and `cargo test eog_item`).
 
 Armor and magic resist rune shards against the lane opponent were considered and left out: those shards were removed from the game in patch 14.2.
 

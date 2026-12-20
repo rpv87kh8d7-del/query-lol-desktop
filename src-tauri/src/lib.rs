@@ -1860,6 +1860,12 @@ fn init_logging() {
 
 pub fn run() {
     init_logging();
+    log::info!(
+        "QueryLoL {} (build {}, {})",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("GITHUB_RUN_NUMBER").unwrap_or("local"),
+        option_env!("GITHUB_SHA").map(|s| &s[..s.len().min(7)]).unwrap_or("-"),
+    );
 
     let state: SharedState = Arc::new(Mutex::new(AppState::default()));
 
