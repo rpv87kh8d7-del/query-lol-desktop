@@ -469,7 +469,9 @@ impl Sink {
                 let sample = MFCreateSample()?;
                 sample.AddBuffer(&buffer)?;
                 sample.SetSampleTime(t)?;
-                sample.SetSampleDuration(self.profile.frame_hns())?;
+                // The time since the last frame, not the nominal 1/30 s: the
+                // durations then add up to the real length.
+                sample.SetSampleDuration(if t > *last { t - *last } else { self.profile.frame_hns() })?;
                 writer.0.WriteSample(self.video_stream, &sample)
             }
         })();

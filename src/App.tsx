@@ -1922,6 +1922,8 @@ async function loadItemData() {
       };
     }
     itemCache = byId;
+    // The game only reports what the last step of an item cost.
+    invoke("set_item_prices", { prices: Object.fromEntries(Object.entries(byId).map(([id, i]) => [id, i.gold])) }).catch(() => {});
     return byId;
   } catch { return {}; }
 }
@@ -5387,7 +5389,8 @@ function useAlertManager(
 
 function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; onViewPlayer?: (puuid: string) => void; recording?: boolean }) {
   const ld = game.live_data;
-  // Calculate total gold from players (unspent + items) instead of backend values
+  useEffect(() => { loadItemData(); }, []); // again, if it failed at startup
+  // Everyone's items at full price; nobody else's unspent gold is known.
   const allyGold = game.allies.reduce((s, p) => s + playerTotalGold(p), 0);
   const enemyGold = game.enemies.reduce((s, p) => s + playerTotalGold(p), 0);
   const goldDiff = allyGold - enemyGold;
@@ -5481,7 +5484,7 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
         </div>
         <div className="q-card lg-state-gold">
           <div className="q-section-head">
-            <h3 className="q-label">Team gold</h3>
+            <h3 className="q-label" title="Value of the items each team holds. Unspent gold is only known for you, so it is left out.">Gold in items</h3>
           </div>
           {ld ? (
             <>

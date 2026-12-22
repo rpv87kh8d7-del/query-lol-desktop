@@ -443,8 +443,85 @@ fn read_movie(file: &mut File) -> Result<Vec<Track>, String> {
         if let Some(bad) = t.samples.iter().position(|s| s.offset + u64::from(s.size) > len) {
             t.samples.truncate(bad);
         }
+        settle_durations(t);
     }
     Ok(tracks)
+}
+
+/// Makes every sample last until the next one starts. In a fragmented file
+/// each fragment states when it starts, and the durations inside are only
+/// nominal: Windows labels every frame 1/30 s even when they come 33 a
+/// second. A plain MP4 has nothing but durations, so taking them as they are
+/// made the picture fall behind the sound, by 6 s a minute at that rate.
+fn settle_durations(t: &mut Track) {
+    let ts = f64::from(t.timescale.max(1));
+    let is_video = &t.handler == b"vide";
+    let n = t.samples.len();
+    let mut first = 0; // of the run whose samples follow on from each other
+    for i in 0..n.saturating_sub(1) {
+        let (end, next) = (t.samples[i].dts + i64::from(t.samples[i].duration), t.samples[i + 1].dts);
+        if end == next {
+            continue;
+        }
+        let start = t.samples[first].dts;
+        if next <= start {
+            first = i + 1; // times run backwards: keep what is there
+            continue;
+        }
+        if is_video && end > next {
+            // Too long: squeeze the run into the time it really had.
+            let k = (next - start) as f64 / (end - start) as f64;
+            for s in &mut t.samples[first..=i] {
+                s.dts = start + ((s.dts - start) as f64 * k).round() as i64;
+            }
+        } else if !is_video && ((end - next) as f64 / ts).abs() < 0.02 {
+            // Rounding between fragments; sound is continuous.
+            first = i + 1;
+            continue;
+        }
+        first = i + 1;
+    }
+    for i in 0..n.saturating_sub(1) {
+        let d = t.samples[i + 1].dts - t.samples[i].dts;
+        if is_video || (d as f64 - f64::from(t.samples[i].duration)).abs() / ts >= 0.02 {
+            if let Ok(d) = u32::try_from(d) {
+                t.samples[i].duration = d;
+            }
+        }
+    }
+}
+
+/// Length of a track, seconds.
+fn length(t: &Track) -> f64 {
+    t.samples.iter().map(|s| f64::from(s.duration)).sum::<f64>() / f64::from(t.timescale.max(1))
+}
+
+/// Repairs the picture of recordings rewritten by version 0.28.13, which
+/// played it too slowly: spreads the frames evenly over `true_secs`, the
+/// length measured while recording. Only when the sound agrees with that
+/// length, so a video that was cut short is never stretched. Returns whether
+/// anything changed.
+fn repair_speed(tracks: &mut [Track], true_secs: f64) -> bool {
+    let sound = tracks.iter().find(|t| &t.handler == b"soun" && !t.samples.is_empty()).map(length);
+    let Some(v) = tracks.iter_mut().find(|t| &t.handler == b"vide" && !t.samples.is_empty()) else { return false };
+    let secs = length(v);
+    let off = (secs - true_secs).abs();
+    if true_secs <= 0.0 || off < 0.5 || off / true_secs < 0.002 || !(0.8..1.25).contains(&(secs / true_secs)) {
+        return false;
+    }
+    if !sound.is_some_and(|s| (s - true_secs).abs() < 2.0 + true_secs * 0.01 && (s - true_secs).abs() < off) {
+        return false;
+    }
+    let (k, start) = (true_secs / secs, v.samples[0].dts);
+    let mut at = 0i64;
+    for s in &mut v.samples {
+        let (from, to) = (at, at + i64::from(s.duration));
+        at = to;
+        let (a, b) = ((from as f64 * k).round() as i64, (to as f64 * k).round() as i64);
+        s.dts = start + a;
+        s.duration = (b - a) as u32;
+    }
+    true
 }
 
 // ---------- cutting ----------
@@ -857,15 +934,25 @@ fn holds_h264(file: &mut File, s: &Sample) -> bool {
 /// without re-encoding. Recordings are fragmented so that a crash costs only
 /// the last seconds, but a player has to visit every fragment before it can
 /// show anything: about a thousand reads for a 36-minute game, during which
-/// the picture stays black. `None` when the file is already plain. On any
-/// error the original is left as it was.
-pub fn defragment(video: &Path) -> Result<Option<Rewritten>, String> {
+/// the picture stays black. `None` when the file is already plain and its
+/// picture as long as `true_secs` (see `repair_speed`). On any error the
+/// original is left as it was.
+pub fn defragment(video: &Path, true_secs: f64) -> Result<Option<Rewritten>, String> {
     let mut file = File::open(video).map_err(|e| format!("couldn't open the recording: {e}"))?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
-    if !top_level(&mut file, len)?.iter().any(|b| &b.0 == b"moof") {
+    let fragmented = top_level(&mut file, len)?.iter().any(|b| &b.0 == b"moof");
+    let mut tracks = read_movie(&mut file)?;
+    let before = tracks.iter().map(length).collect::<Vec<_>>();
+    let repaired = repair_speed(&mut tracks, true_secs);
+    if !fragmented && !repaired {
         return Ok(None);
     }
-    let tracks = read_movie(&mut file)?;
+    log::info!(
+        "recording: {} is {}, tracks {before:.1?} s, recorded {true_secs:.1} s{}",
+        video.display(),
+        if fragmented { "fragmented" } else { "plain" },
+        if repaired { "; picture speed corrected" } else { "" }
+    );
     let (cuts, start_secs, _) = plan(&tracks, 0.0, f64::INFINITY)?;
     let v = cuts[0].samples;
     if ![0, v.len() / 2, v.len() - 1].iter().all(|&i| holds_h264(&mut file, &v[i])) {
@@ -900,10 +987,41 @@ mod tests {
     fn defragment_file() {
         let Ok(src) = std::env::var("DEFRAG_SRC") else { return };
         let started = std::time::Instant::now();
-        let r = defragment(Path::new(&src)).unwrap();
+        let secs = std::env::var("DEFRAG_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        let r = defragment(Path::new(&src), secs).unwrap();
         println!("{r:?} in {:.1}s", started.elapsed().as_secs_f64());
         assert!(r.is_some());
-        assert_eq!(defragment(Path::new(&src)).unwrap(), None); // plain now
+        assert_eq!(defragment(Path::new(&src), secs).unwrap(), None); // plain now
+    }
+
+    fn track(handler: &[u8; 4], samples: &[(i64, u32)]) -> Track {
+        let samples = samples.iter().map(|&(dts, duration)| Sample { offset: 0, size: 1, dts, duration, cto: 0, sync: true, desc: 1 }).collect();
+        Track { handler: *handler, timescale: 1000, samples, ..Default::default() }
+    }
+
+    #[test]
+    fn frames_keep_the_time_their_fragment_gives() {
+        // Two fragments of three frames labelled 33 ms, really 30 ms apart,
+        // then a pause of 500 ms before the last fragment.
+        let mut t = track(b"vide", &[(0, 33), (33, 33), (66, 33), (90, 33), (123, 33), (156, 33), (680, 33)]);
+        settle_durations(&mut t);
+        assert_eq!(t.samples.iter().map(|s| s.dts).collect::<Vec<_>>(), [0, 30, 60, 90, 123, 156, 680]);
+        assert_eq!(t.samples.iter().map(|s| s.duration).collect::<Vec<_>>(), [30, 30, 30, 33, 33, 524, 33]);
+    }
+
+    #[test]
+    fn only_a_picture_out_of_step_with_the_sound_is_repaired() {
+        let make = |v: u32, a: u32| {
+            let run = |d: u32| (0..1000).map(|i| (i64::from(i * d), d)).collect::<Vec<_>>();
+            [track(b"vide", &run(v)), track(b"soun", &run(a))]
+        };
+        let mut t = make(33, 30); // 33 s of picture, 30 s of sound
+        assert!(repair_speed(&mut t, 30.0));
+        assert!((length(&t[0]) - 30.0).abs() < 0.01 && (length(&t[1]) - 30.0).abs() < 0.01);
+        assert_eq!(t[0].samples[500].dts, 15_000);
+        assert!(!repair_speed(&mut t, 30.0)); // done
+        assert!(!repair_speed(&mut make(30, 30), 33.0)); // cut short, both
+        assert!(!repair_speed(&mut make(33, 30), 0.0)); // length unknown
     }
 
     #[test]
@@ -914,7 +1032,7 @@ mod tests {
         put_box(&mut b, b"ftyp", b"isom\0\0\x02\0");
         put_box(&mut b, b"moof", &[0; 8]);
         std::fs::write(&f, &b).unwrap();
-        assert!(defragment(&f).is_err());
+        assert!(defragment(&f, 0.0).is_err());
         assert_eq!(std::fs::read(&f).unwrap(), b);
         assert!(!f.with_extension(REWRITE_EXT).exists());
         std::fs::remove_file(&f).unwrap();

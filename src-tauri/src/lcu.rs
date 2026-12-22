@@ -2536,6 +2536,35 @@ pub async fn fetch_live_data() -> Result<(serde_json::Value, std::time::Instant)
 /// Logs the count and canUse of your trinket and Control Wards when they
 /// change. The game documents no trinket charges; this shows whether one of
 /// the two follows them, so the ward cue could cover trinkets as well.
+/// What each item costs in full, from Data Dragon. The UI already loads it
+/// and hands it over (`set_item_prices`).
+static ITEM_PRICES: std::sync::RwLock<Option<std::collections::HashMap<i64, f64>>> = std::sync::RwLock::new(None);
+
+pub fn set_item_prices(prices: std::collections::HashMap<i64, f64>) {
+    if !prices.is_empty() {
+        log::info!("Item prices: {} items", prices.len());
+        *ITEM_PRICES.write().unwrap_or_else(|e| e.into_inner()) = Some(prices);
+    }
+}
+
+/// Shop value of what a player holds, consumables left out: they are used up,
+/// and would make the total drop. The game's own `price` is only the cost of
+/// the last step (425 for Infinity Edge), so it is a fallback for items Data
+/// Dragon does not know.
+fn items_value(items: &[serde_json::Value]) -> f64 {
+    let prices = ITEM_PRICES.read().unwrap_or_else(|e| e.into_inner());
+    items.iter()
+        .filter(|i| i.get("consumable").and_then(|v| v.as_bool()) != Some(true))
+        .map(|i| {
+            let last_step = i.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let full = i.get("itemID").and_then(|v| v.as_i64())
+                .and_then(|id| prices.as_ref()?.get(&id).copied())
+                .unwrap_or(0.0);
+            full.max(last_step) * i.get("count").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0)
+        })
+        .sum()
+}
+
 fn log_ward_items(items: Option<&Vec<serde_json::Value>>, game_time: f64) {
     static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
     let now = items.into_iter().flatten()
@@ -2630,12 +2659,7 @@ pub fn apply_live_data(live_state: &mut LiveGameState, raw: &serde_json::Value, 
             if is_me {
                 log_ward_items(items_arr, game_time);
             }
-            // Sum item prices directly from API (more reliable than Data Dragon lookup)
-            let items_gold: f64 = items_arr
-                .map(|arr| arr.iter()
-                    .filter_map(|item| item.get("price").and_then(|v| v.as_f64()))
-                    .sum())
-                .unwrap_or(0.0);
+            let items_gold = items_arr.map_or(0.0, |arr| items_value(arr));
             // Item value only: gold in hand is known for the local player alone,
             // so adding it would inflate every gold comparison in our favour.
             let total_gold = items_gold;
@@ -3465,6 +3489,17 @@ mod live_data_tests {
         assert!(g.allies[0].is_local && !g.enemies[0].is_local);
         assert_eq!(g.allies[0].live.as_ref().unwrap().current_gold, 500.0);
         assert!(g.live_data.unwrap().events[0].label.starts_with("Ally"));
+    }
+
+    #[test]
+    fn items_count_at_their_full_price() {
+        // As the UI sends them: JSON keys are text.
+        set_item_prices(serde_json::from_value(json!({ "3031": 3450, "1038": 1300, "2003": 50 })).unwrap());
+        let item = |id: i64, price: f64, count: i64, consumable: bool| json!({ "itemID": id, "price": price, "count": count, "consumable": consumable });
+        // Finishing Infinity Edge must not make a player poorer.
+        assert_eq!(items_value(&[item(1038, 1300.0, 1, false)]), 1300.0);
+        assert_eq!(items_value(&[item(3031, 425.0, 1, false), item(2003, 50.0, 3, true)]), 3450.0);
+        assert_eq!(items_value(&[item(999_999, 200.0, 2, false)]), 400.0); // unknown item
     }
 
     #[test]

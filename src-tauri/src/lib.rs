@@ -112,6 +112,35 @@ fn relink_recordings(app: &tauri::AppHandle, history: &[models::MatchHistoryEntr
     });
 }
 
+/// Gives recordings the match's own gold curve. Theirs was measured live,
+/// when only the value of everyone's items is known; the real one exists a
+/// little after the game. Covers older recordings too.
+fn fill_recording_gold(app: &tauri::AppHandle, creds: &models::LcuCredentials) {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let (app, creds) = (app.clone(), creds.clone());
+    tauri::async_runtime::spawn(async move {
+        let dir = recorder::recordings_dir(&app);
+        // A recording that is being saved right now gets its file in a moment.
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        let mut done = 0;
+        for id in recorder::games_without_real_gold(&dir) {
+            match lcu::get_gold_timeline_for_game(&creds, id).await {
+                Ok(t) => done += recorder::set_real_gold(&dir, id, &t.gold) as i32,
+                Err(e) => log::info!("recording: no gold timeline for {id} yet: {e}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        if done > 0 {
+            log::info!("recording: real gold curve in {done} recording(s)");
+            let _ = app.emit("recordings-changed", ());
+        }
+        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
 /// Swaps the build's spells (and the spell alternatives) so Flash sits on
 /// the user's key. Done when the build is stored, so the UI shows the same
 /// order the client receives and every apply path inherits it.
@@ -321,6 +350,12 @@ async fn delete_recording(id: String, app_handle: tauri::AppHandle) -> Result<()
     Ok(())
 }
 
+/// Full item prices, which the UI has from Data Dragon.
+#[tauri::command]
+fn set_item_prices(prices: std::collections::HashMap<i64, f64>) {
+    lcu::set_item_prices(prices);
+}
+
 /// How opening a recording went, for the log.
 #[tauri::command]
 fn log_playback(id: String, note: String) {
@@ -464,6 +499,7 @@ async fn watcher_loop(state: SharedState, app_handle: tauri::AppHandle) {
                     // Match history and ranked stats
                     if let Ok(history) = history {
                         relink_recordings(&app_handle, &history);
+                        fill_recording_gold(&app_handle, &creds);
                         set_match_history(&mut s, history);
                     }
                     if let Ok(ranked) = ranked {
@@ -1285,6 +1321,7 @@ async fn poll_loop(
                             }
                             let _ = app_handle.emit("app-state-changed", s.clone());
                             log::info!("Gold timeline backfilled after {} tries", timeline_backfill_tries);
+                            fill_recording_gold(&app_handle, &creds);
                         }
                     }
                 }
@@ -1324,6 +1361,7 @@ async fn poll_loop(
                 let mut s = state.lock().await;
                 if let Ok(history) = history {
                     relink_recordings(&app_handle, &history);
+                        fill_recording_gold(&app_handle, &creds);
                     set_match_history(&mut s, history);
                 }
                 if let Ok(ranked) = ranked {
@@ -2073,6 +2111,7 @@ pub fn run() {
             delete_recording,
             open_recordings_folder,
             log_playback,
+            set_item_prices,
             export_clip,
             reveal_clip,
             open_screen_recording_settings,

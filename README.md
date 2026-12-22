@@ -4,7 +4,7 @@
 
 ## Changes in this fork
 
-Current version: **0.28.13**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.28.15**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -26,6 +26,7 @@ Current version: **0.28.13**. The largest changes come first; see [Version histo
 - **Recordings.** They keep their game info when saving hangs or the app closes, say so when they are incomplete, and no longer stop when the encoder skips frames. No yellow border on Windows 11. Long recordings open at once: they are rewritten as plain MP4 after the game, without quality loss, where the player used to stay black while it read through the whole file.
 - **Speed and stability.** Requests have time limits and no longer block the app, OP.GG data is reused for 30 minutes, a slow answer is not taken for a closed client, and only one copy of the app runs at a time (Windows).
 - **Live game and champ select.** The live game screen scrolls when it doesn't fit the window, the build panel follows your own items rather than the first teammate's, objectives go to the right team when names carry a #TAG, and a failed build fetch is tried again. Adapted from [3lljay's fork](https://github.com/elljay619/3lljay-querylol) (MIT).
+- **Gold.** Items count at their full price in live games; the original added up only what the last step of each item cost (425 for Infinity Edge). Recordings show the real gold lead from the match, also older ones.
 - **Display.** The overlay is no longer cut off at the bottom, and Back from the post-game summary stays closed.
 
 ### Good to know
@@ -38,6 +39,8 @@ Current version: **0.28.13**. The largest changes come first; see [Version histo
 
 | Version | Changes |
 |---|---|
+| **0.28.15** | Gold lead: full item prices in live games, real gold in recordings |
+| **0.28.14** | Picture and sound in step in converted recordings; those converted by 0.28.13 are repaired at the next start |
 | **0.28.13** | Long recordings play in the app: rewritten as plain MP4 after the game, existing ones at the next start |
 | **0.28.12** | Live game screen scrolls, build panel follows your own items, failed build fetches are retried, right team on objectives |
 | **0.28.11** | Recording on the processor with automatic switch, one copy at a time, voice cue settings, damage taken and wards on the scoreboard, GitHub Actions on Node 24 |

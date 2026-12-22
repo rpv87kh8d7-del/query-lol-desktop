@@ -541,6 +541,9 @@ pub struct GameInfo {
     pub assists: i64,
     pub moments: Vec<KeyMoment>,
     pub gold_timeline: Vec<GoldDiffPoint>,
+    /// The curve is from the match's own timeline: all gold earned, not the
+    /// value of the items held, which is all that is known during the game.
+    pub gold_is_real: bool,
     /// The local player's mistakes (mistakes.rs), shown as markers in the
     /// review player and as the list in the post-game view.
     pub mistakes: Vec<Mistake>,
@@ -904,10 +907,12 @@ pub fn make_plain(video: &Path) -> bool {
         return false;
     }
     let started = std::time::Instant::now();
-    match crate::clip::defragment(video) {
+    let true_secs = read_meta(video).map_or(0.0, |m| m.duration_secs);
+    match crate::clip::defragment(video, true_secs) {
         Ok(None) => false,
         Ok(Some(r)) => {
             // Read again: "keep" may have been pressed in the meantime.
+            let _held = META.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut meta) = read_meta(video) {
                 meta.bytes = r.bytes as i64;
                 meta.offset_secs = meta.offset_secs.map(|o| o - r.start_secs);
@@ -1075,8 +1080,31 @@ pub fn video_for(dir: &Path, id: &str) -> Result<PathBuf, String> {
     if video.exists() { Ok(video) } else { Err(format!("recording {id} not found")) }
 }
 
+/// Held while metadata is read, changed and written back.
+static META: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Games whose recording still has the gold curve measured live, newest first.
+pub fn games_without_real_gold(dir: &Path) -> Vec<i64> {
+    list(dir).into_iter()
+        .filter(|r| r.meta.game.game_id > 0 && !r.meta.game.gold_is_real)
+        .map(|r| r.meta.game.game_id)
+        .collect()
+}
+
+/// Replaces a recording's gold curve with the match's own.
+pub fn set_real_gold(dir: &Path, game_id: i64, gold: &[GoldDiffPoint]) -> bool {
+    let _held = META.lock().unwrap_or_else(|e| e.into_inner());
+    let video = dir.join(format!("{game_id}.mp4"));
+    let Some(mut meta) = read_meta(&video).filter(|_| !gold.is_empty()) else { return false };
+    meta.game.gold_timeline = gold.to_vec();
+    meta.game.gold_is_real = true;
+    write_meta(&video, &meta);
+    true
+}
+
 pub fn set_kept(dir: &Path, id: &str, kept: bool) -> Result<(), String> {
     let video = video_for(dir, id)?;
+    let _held = META.lock().unwrap_or_else(|e| e.into_inner());
     let mut meta = read_meta(&video).unwrap_or_default();
     meta.kept = kept;
     write_meta(&video, &meta);
@@ -1261,6 +1289,22 @@ mod tests {
         for f in ["game-1.mp4", "game-1.discard"] { std::fs::write(dir.join(f), b"x").unwrap(); }
         recover_orphans(&dir);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_real_gold_curve_replaces_the_live_one() {
+        let dir = std::env::temp_dir().join(format!("querylol-gold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("42.mp4"), b"x").unwrap();
+        std::fs::write(dir.join("42.json"), r#"{"game_id":42,"kept":true,"gold_timeline":[{"game_time":60.0,"gold_diff":5.0}]}"#).unwrap();
+        assert_eq!(games_without_real_gold(&dir), [42]);
+        assert!(!set_real_gold(&dir, 42, &[])); // the match is not indexed yet
+        assert!(set_real_gold(&dir, 42, &[GoldDiffPoint { game_time: 60.0, gold_diff: 900.0 }]));
+        assert!(games_without_real_gold(&dir).is_empty());
+        let r = list(&dir).remove(0);
+        assert!(r.meta.kept && r.meta.game.gold_timeline[0].gold_diff == 900.0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
