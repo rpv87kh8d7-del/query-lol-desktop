@@ -192,12 +192,22 @@ fn auth_header(password: &str) -> String {
     format!("Basic {}", encoded)
 }
 
-fn lcu_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .http1_only()
-        .build()
-        .expect("Failed to build HTTP client")
+/// One client for every call to the League client and the game (both on this
+/// PC, with self-signed certificates). Building one per call set up TLS again
+/// at least once a second for a whole game. Bounded: without a timeout one
+/// unanswered call stopped the poll loop for good.
+fn lcu_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .http1_only()
+            .connect_timeout(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(15))
+            .pool_idle_timeout(std::time::Duration::from_secs(10))
+            .build()
+            .expect("Failed to build HTTP client")
+    })
 }
 
 fn lcu_url(creds: &LcuCredentials, path: &str) -> String {
@@ -1438,6 +1448,8 @@ pub async fn get_player_match_history(creds: &LcuCredentials, puuid: &str) -> Re
     let url = lcu_url(creds, &format!("/lol-match-history/v1/products/lol/{}/matches", puuid));
     let resp = client
         .get(&url)
+        // Ten of these run at once while a game loads and have taken over 20 s.
+        .timeout(std::time::Duration::from_secs(40))
         .header("Authorization", auth_header(&creds.password))
         .send()
         .await
@@ -1777,18 +1789,100 @@ pub async fn get_match_details(creds: &LcuCredentials, game_id: i64) -> Result<P
     // Sort teams: winning team first
     teams.sort_by(|a, b| b.is_winner.cmp(&a.is_winner));
 
-    // Best-effort: a missing timeline just leaves the chart hidden, it must not
-    // fail the whole match view.
-    let (gold_timeline, death_events) =
-        match get_match_timeline(creds, game_id, &parts).await {
-            Ok(t) => t,
-            Err(e) => {
-                info!("Match timeline unavailable for {}: {}", game_id, e);
-                (vec![], vec![])
-            }
-        };
+    let mut out = PostGameStats { teams, game_duration_secs, game_id, gold_timeline: vec![], death_events: vec![], mistakes: vec![] };
+    // Best-effort: a missing timeline just leaves the chart and the phases
+    // hidden, it must not fail the whole match view.
+    match get_match_timeline(creds, game_id, &parts).await {
+        Ok(t) => t.apply_to(&mut out),
+        Err(e) => info!("Match timeline unavailable for {}: {}", game_id, e),
+    }
+    Ok(out)
+}
 
-    Ok(PostGameStats { teams, game_duration_secs, game_id, gold_timeline, death_events, mistakes: vec![] })
+/// What a match's own timeline gives the post-game summary.
+pub struct MatchTimeline {
+    pub gold: Vec<GoldDiffPoint>,
+    pub deaths: Vec<DeathImpact>,
+    /// (name, puuid, phases) per player.
+    pub phases: Vec<(String, String, Vec<PhaseStats>)>,
+}
+
+impl MatchTimeline {
+    /// Replaces the chart and phases measured live: there, "gold" is the value
+    /// of the items held, as the game reports nobody else's gold. A phase keeps
+    /// its live CS when the timeline has none.
+    pub fn apply_to(self, stats: &mut PostGameStats) {
+        for p in stats.teams.iter_mut().flat_map(|t| t.players.iter_mut()) {
+            let found = self.phases.iter()
+                .find(|(_, puuid, _)| !puuid.is_empty() && *puuid == p.puuid)
+                .or_else(|| self.phases.iter().find(|(name, _, _)| name_key(name) == name_key(&p.summoner_name)));
+            let Some((_, _, phases)) = found else { continue };
+            if phases.is_empty() { continue; }
+            let live = std::mem::replace(&mut p.phase_stats, phases.clone());
+            for ph in p.phase_stats.iter_mut().filter(|ph| ph.cs_per_min.is_none()) {
+                ph.cs_per_min = live.iter().find(|l| l.phase == ph.phase).and_then(|l| l.cs_per_min);
+            }
+        }
+        if !self.gold.is_empty() {
+            stats.gold_timeline = self.gold;
+            stats.death_events = self.deaths;
+        }
+    }
+}
+
+/// Phase names with their bounds in seconds.
+const PHASES: [(&str, f64, f64); 3] = [
+    ("Early (0-14m)", 0.0, 840.0),
+    ("Mid (14-25m)", 840.0, 1500.0),
+    ("Late (25m+)", 1500.0, f64::MAX),
+];
+
+/// CS/min, gold/min and K/D/A per phase for every participant. Frames are one
+/// a minute, so each phase runs between the frames nearest its bounds.
+fn timeline_phases(frames: &[serde_json::Value], pids: impl Iterator<Item = i64>) -> std::collections::HashMap<i64, Vec<PhaseStats>> {
+    let secs = |v: &serde_json::Value| v.get("timestamp").and_then(|t| t.as_f64()).unwrap_or(0.0) / 1000.0;
+    let kills: Vec<(f64, &serde_json::Value)> = frames.iter()
+        .filter_map(|f| f.get("events").and_then(|e| e.as_array())).flatten()
+        .filter(|e| e.get("type").and_then(|t| t.as_str()) == Some("CHAMPION_KILL"))
+        .map(|e| (secs(e), e))
+        .collect();
+    let times: Vec<f64> = frames.iter().map(secs).collect();
+    let Some(&end_of_game) = times.last() else { return Default::default() };
+    let nearest = |t: f64| (0..times.len()).min_by(|&a, &b| (times[a] - t).abs().total_cmp(&(times[b] - t).abs())).unwrap_or(0);
+    // Gold and CS of one player at one frame.
+    let at = |i: usize, pid: i64| -> Option<(f64, Option<f64>)> {
+        let pf = frames[i].get("participantFrames")?.as_object()?.values()
+            .find(|pf| pf.get("participantId").and_then(|v| v.as_i64()) == Some(pid))?;
+        let n = |k: &str| pf.get(k).and_then(|v| v.as_f64());
+        let cs = match (n("minionsKilled"), n("jungleMinionsKilled")) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+        };
+        Some((n("totalGold")?, cs))
+    };
+    pids.map(|pid| {
+        let phases = PHASES.iter().filter_map(|&(phase, start, end)| {
+            let end = end.min(end_of_game);
+            if end <= start { return None; }
+            let (i, j) = (nearest(start), nearest(end));
+            let mins = (times[j] - times[i]) / 60.0;
+            if mins < 0.5 { return None; }
+            let ((g0, c0), (g1, c1)) = (at(i, pid)?, at(j, pid)?);
+            let id = |e: &serde_json::Value, k: &str| e.get(k).and_then(|v| v.as_i64()) == Some(pid);
+            let count = |f: &dyn Fn(&serde_json::Value) -> bool| kills.iter()
+                .filter(|(t, e)| *t >= start && (*t < end || end == end_of_game) && f(e)).count() as i64;
+            Some(PhaseStats {
+                phase: phase.to_string(),
+                cs_per_min: c0.zip(c1).map(|(a, b)| (b - a) / mins),
+                gold_per_min: (g1 - g0) / mins,
+                kills: count(&|e| id(e, "killerId")),
+                deaths: count(&|e| id(e, "victimId")),
+                assists: count(&|e| e.get("assistingParticipantIds").and_then(|a| a.as_array())
+                    .is_some_and(|a| a.iter().any(|v| v.as_i64() == Some(pid)))),
+            })
+        }).collect();
+        (pid, phases)
+    }).collect()
 }
 
 /// participantId -> team / identity / champion for one match, plus which side
@@ -1849,7 +1943,7 @@ async fn map_match_participants(creds: &LcuCredentials, raw: &serde_json::Value)
 pub async fn get_gold_timeline_for_game(
     creds: &LcuCredentials,
     game_id: i64,
-) -> Result<(Vec<GoldDiffPoint>, Vec<DeathImpact>), String> {
+) -> Result<MatchTimeline, String> {
     let client = lcu_client();
     let resp = client
         .get(lcu_url(creds, &format!("/lol-match-history/v1/games/{}", game_id)))
@@ -1880,7 +1974,7 @@ pub async fn get_match_timeline(
     creds: &LcuCredentials,
     game_id: i64,
     parts: &MatchParticipants,
-) -> Result<(Vec<GoldDiffPoint>, Vec<DeathImpact>), String> {
+) -> Result<MatchTimeline, String> {
     let (pid_team, identities, ally_team) = (&parts.pid_team, &parts.identities, parts.ally_team);
     let client = lcu_client();
     let resp = client
@@ -1968,8 +2062,13 @@ pub async fn get_match_timeline(
         death_events.push(DeathImpact { game_time, summoner_name, champion_id, is_ally, gold_swing });
     }
 
-    info!("Match timeline {}: {} frames, {} deaths", game_id, timeline.len(), death_events.len());
-    Ok((timeline, death_events))
+    let mut by_pid = timeline_phases(frames, identities.keys().copied());
+    let phases: Vec<_> = identities.iter()
+        .filter_map(|(pid, (name, puuid))| Some((name.clone(), puuid.clone(), by_pid.remove(pid)?)))
+        .collect();
+    let has_cs = phases.iter().any(|(_, _, p)| p.iter().any(|p| p.cs_per_min.is_some()));
+    info!("Match timeline {}: {} frames, {} deaths, creep scores: {}", game_id, timeline.len(), death_events.len(), has_cs);
+    Ok(MatchTimeline { gold: timeline, deaths: death_events, phases })
 }
 
 /// Get the current queue ID from the gameflow session.
@@ -2416,11 +2515,11 @@ fn live_client_url(path: &str) -> String {
     format!("https://127.0.0.1:2999{}", path)
 }
 
-/// Fetch all live game data and update the LiveGameState with real-time stats.
-pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) -> Result<(), String> {
-    let client = lcu_client(); // reuse — accepts self-signed certs
-
-    let resp = client.get(live_client_url("/liveclientdata/allgamedata"))
+/// Asks the running game for its data. Separate from `apply_live_data` so the
+/// app state is not locked while the game answers.
+pub async fn fetch_live_data() -> Result<(serde_json::Value, std::time::Instant), String> {
+    let resp = lcu_client().get(live_client_url("/liveclientdata/allgamedata"))
+        .timeout(std::time::Duration::from_secs(4))
         .send().await
         .map_err(|e| format!("Live client API unreachable: {}", e))?;
 
@@ -2431,7 +2530,27 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
     let polled_at = std::time::Instant::now();
     let raw: serde_json::Value = resp.json().await
         .map_err(|e| format!("Failed to parse live client data: {}", e))?;
+    Ok((raw, polled_at))
+}
 
+/// Logs the count and canUse of your trinket and Control Wards when they
+/// change. The game documents no trinket charges; this shows whether one of
+/// the two follows them, so the ward cue could cover trinkets as well.
+fn log_ward_items(items: Option<&Vec<serde_json::Value>>, game_time: f64) {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let now = items.into_iter().flatten()
+        .filter(|i| matches!(i.get("itemID").and_then(|v| v.as_i64()), Some(2055 | 3340 | 3363 | 3364)))
+        .map(|i| format!("{} count={} canUse={}", i["itemID"], i["count"], i["canUse"]))
+        .collect::<Vec<_>>().join(", ");
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != now {
+        info!("ward items at {:.0}s: {}", game_time, if now.is_empty() { "none" } else { &now });
+        *last = now;
+    }
+}
+
+/// Updates the LiveGameState with one answer from `fetch_live_data`.
+pub fn apply_live_data(live_state: &mut LiveGameState, raw: &serde_json::Value, polled_at: std::time::Instant, my_name: &str) {
     let game_time = raw.get("gameData")
         .and_then(|g| g.get("gameTime"))
         .and_then(|v| v.as_f64())
@@ -2508,6 +2627,9 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                     .filter_map(|item| item.get("itemID").and_then(|v| v.as_i64()))
                     .collect())
                 .unwrap_or_default();
+            if is_me {
+                log_ward_items(items_arr, game_time);
+            }
             // Sum item prices directly from API (more reliable than Data Dragon lookup)
             let items_gold: f64 = items_arr
                 .map(|arr| arr.iter()
@@ -2542,6 +2664,7 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
             };
 
             player_stats.insert(name.clone(), LivePlayerStats {
+                is_dead: p.get("isDead").and_then(|v| v.as_bool()).unwrap_or(false),
                 kills, deaths, assists, cs, level, current_gold, total_gold, items,
                 spell1_id: s1,
                 spell2_id: s2,
@@ -2683,13 +2806,13 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
         .unwrap_or_default();
 
     // Preserve existing snapshots and add new ones every ~30s
-    let mut snapshots = live_state.live_data.as_ref()
-        .map(|d| d.snapshots.clone())
+    let mut snapshots = live_state.live_data.as_mut()
+        .map(|d| std::mem::take(&mut d.snapshots))
         .unwrap_or_default();
 
     let last_snapshot_time = snapshots.last().map(|s| s.game_time).unwrap_or(0.0);
     if game_time - last_snapshot_time >= 30.0 || snapshots.is_empty() {
-        info!("Recording snapshot at game_time={:.0}s ({} existing snapshots)", game_time, snapshots.len());
+        log::debug!("Recording snapshot at game_time={:.0}s ({} existing snapshots)", game_time, snapshots.len());
         for player in live_state.allies.iter().chain(live_state.enemies.iter()) {
             if let Some(live) = &player.live {
                 snapshots.push(PlayerSnapshot {
@@ -2733,8 +2856,6 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
         trace,
         game_mode,
     });
-
-    Ok(())
 }
 
 /// Normalises a player name from the Live Client API for lookups: events
@@ -2847,16 +2968,9 @@ pub fn compute_phase_stats(snapshots: &[PlayerSnapshot], player_name: &str) -> V
 
     if mine.len() < 2 { return vec![]; }
 
-    // Phase boundaries in seconds
-    let phases = [
-        ("Early (0-14m)", 0.0, 840.0),
-        ("Mid (14-25m)", 840.0, 1500.0),
-        ("Late (25m+)", 1500.0, f64::MAX),
-    ];
-
     let mut result = vec![];
 
-    for (label, start, end) in &phases {
+    for (label, start, end) in &PHASES {
         // Find first and last snapshot in this phase
         let in_phase: Vec<&&PlayerSnapshot> = mine.iter()
             .filter(|s| s.game_time >= *start && s.game_time < *end)
@@ -2874,7 +2988,7 @@ pub fn compute_phase_stats(snapshots: &[PlayerSnapshot], player_name: &str) -> V
 
         result.push(PhaseStats {
             phase: label.to_string(),
-            cs_per_min: cs_delta / duration_min,
+            cs_per_min: Some(cs_delta / duration_min),
             gold_per_min: gold_delta / duration_min,
             kills: last.kills - first.kills,
             deaths: last.deaths - first.deaths,
@@ -3303,5 +3417,106 @@ mod find_local_tests {
     fn nothing_known_finds_nobody() {
         let (a, b) = rosters();
         assert_eq!(find_local(&a, &b, &LocalIdentity::default()), None);
+    }
+}
+
+#[cfg(test)]
+mod live_data_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn player(name: &str, champion_id: i64) -> LiveGamePlayer {
+        serde_json::from_value(json!({
+            "champion_id": champion_id, "summoner_name": name, "rank": "", "puuid": "", "position": "",
+            "smurf": null, "ranked_wins": 0, "ranked_losses": 0, "ranked_win_rate": 0.0, "streak": 0,
+            "champ_games": 0, "champ_wins": 0, "champ_kda": 0.0, "live": null
+        })).unwrap()
+    }
+
+    fn game(allies: Vec<LiveGamePlayer>, enemies: Vec<LiveGamePlayer>) -> LiveGameState {
+        LiveGameState { queue_id: 420, queue_name: "Ranked".into(), allies, enemies, live_data: None, recommended_build: None, recommended_alternatives: None }
+    }
+
+    fn answer(time: f64) -> serde_json::Value {
+        let p = |name: &str, team: &str, pos: &str| json!({
+            "riotIdGameName": name, "team": team, "position": pos, "level": 3,
+            "scores": { "kills": 1, "deaths": 0, "assists": 0, "creepScore": 20, "wardScore": 2.0 }, "items": []
+        });
+        json!({
+            "gameData": { "gameTime": time, "gameMode": "CLASSIC" },
+            "activePlayer": { "riotIdGameName": "Me", "currentGold": 500.0 },
+            "allPlayers": [p("Them", "ORDER", "BOTTOM"), p("Me", "CHAOS", "JUNGLE")],
+            "events": { "Events": [{ "EventName": "DragonKill", "EventTime": 300.0, "DragonType": "Fire", "KillerName": "Me" }] }
+        })
+    }
+
+    #[test]
+    fn a_wrong_team_guess_is_swapped() {
+        // The roster put us with the other team, and no name was known.
+        let mut g = game(vec![player("Them", 51)], vec![player("Me", 131)]);
+        apply_live_data(&mut g, &answer(310.0), std::time::Instant::now(), "");
+        assert_eq!(g.allies[0].champion_id, 131);
+        assert!(g.allies[0].is_local && !g.enemies[0].is_local);
+        assert_eq!(g.allies[0].live.as_ref().unwrap().current_gold, 500.0);
+        assert!(g.live_data.unwrap().events[0].label.starts_with("Ally"));
+    }
+
+    #[test]
+    fn snapshots_and_trace_survive_each_poll() {
+        let mut g = game(vec![player("Me", 131)], vec![player("Them", 51)]);
+        for t in [10.0, 11.0, 12.0, 41.0] {
+            apply_live_data(&mut g, &answer(t), std::time::Instant::now(), "Me");
+        }
+        let d = g.live_data.unwrap();
+        assert_eq!(d.snapshots.len(), 4); // two players, at 10 s and 41 s
+        assert_eq!(d.trace.len(), 4);
+    }
+}
+
+#[cfg(test)]
+mod timeline_phase_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A 27-minute game: player 1 earns 400 gold and 7 CS a minute.
+    fn frames(with_cs: bool) -> Vec<serde_json::Value> {
+        (0..=27).map(|m| {
+            let mut pf = json!({ "participantId": 1, "totalGold": 500 + 400 * m });
+            if with_cs {
+                pf["minionsKilled"] = json!(m);
+                pf["jungleMinionsKilled"] = json!(6 * m);
+            }
+            let events = match m {
+                5 => json!([{ "type": "CHAMPION_KILL", "timestamp": 290_000, "killerId": 1, "victimId": 2, "assistingParticipantIds": [] }]),
+                20 => json!([{ "type": "CHAMPION_KILL", "timestamp": 1_190_000, "killerId": 3, "victimId": 2, "assistingParticipantIds": [1] }]),
+                27 => json!([{ "type": "CHAMPION_KILL", "timestamp": 1_620_000, "killerId": 2, "victimId": 1 }]),
+                _ => json!([]),
+            };
+            json!({ "timestamp": m * 60_000, "participantFrames": { "1": pf }, "events": events })
+        }).collect()
+    }
+
+    #[test]
+    fn phases_come_from_the_timeline() {
+        let p = timeline_phases(&frames(true), [1].into_iter()).remove(&1).unwrap();
+        assert_eq!(p.len(), 3);
+        for ph in &p {
+            assert!((ph.gold_per_min - 400.0).abs() < 1e-6 && (ph.cs_per_min.unwrap() - 7.0).abs() < 1e-6);
+        }
+        let kda: Vec<_> = p.iter().map(|p| (p.kills, p.deaths, p.assists)).collect();
+        assert_eq!(kda, vec![(1, 0, 0), (0, 0, 1), (0, 1, 0)]);
+    }
+
+    #[test]
+    fn missing_creep_scores_are_not_zero() {
+        let p = timeline_phases(&frames(false), [1].into_iter()).remove(&1).unwrap();
+        assert!(p.iter().all(|p| p.cs_per_min.is_none()));
+    }
+
+    #[test]
+    fn a_short_game_has_only_the_phases_it_reached() {
+        let p = timeline_phases(&frames(true)[..=10], [1].into_iter()).remove(&1).unwrap();
+        assert_eq!(p.len(), 1);
+        assert!(timeline_phases(&[], [1].into_iter()).is_empty());
     }
 }

@@ -22,6 +22,13 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
     cfg.region = s.region.clone();
     cfg.auto_apply = s.auto_apply;
     cfg.tts_enabled = s.tts_enabled;
+    cfg.cue_objectives = s.cue_objectives;
+    cfg.cue_recall = s.cue_recall;
+    cfg.cue_wards = s.cue_wards;
+    cfg.cue_items = s.cue_items;
+    cfg.cue_volume = s.cue_volume;
+    cfg.gpu_encoder_failed = s.gpu_encoder_failed;
+    cfg.video_encoder = s.video_encoder.clone();
     cfg.record_games = s.record_games;
     cfg.match_found_notify = s.match_found_notify;
     cfg.flash_key = s.flash_key.clone();
@@ -417,6 +424,7 @@ async fn watcher_loop(state: SharedState, app_handle: tauri::AppHandle) {
         let creds = loop {
             if let Some(creds) = lcu::read_lockfile() {
                 if let Ok(summoner) = lcu::get_current_summoner(&creds).await {
+                    let (history, ranked) = tokio::join!(lcu::get_match_history(&creds), lcu::get_ranked_stats(&creds));
                     let mut s = state.lock().await;
                     s.status = ConnectionStatus::Connected;
                     s.summoner_name = summoner.game_name.or(summoner.display_name);
@@ -443,12 +451,12 @@ async fn watcher_loop(state: SharedState, app_handle: tauri::AppHandle) {
                             }
                         }
                     }
-                    // Fetch match history and ranked stats
-                    if let Ok(history) = lcu::get_match_history(&creds).await {
+                    // Match history and ranked stats
+                    if let Ok(history) = history {
                         relink_recordings(&app_handle, &history);
                         set_match_history(&mut s, history);
                     }
-                    if let Ok(ranked) = lcu::get_ranked_stats(&creds).await {
+                    if let Ok(ranked) = ranked {
                         // Record initial LP if history is empty or LP changed
                         let should_record = s.lp_history.last()
                             .map(|last| last.lp != ranked.lp || last.tier != ranked.tier || last.rank != ranked.rank)
@@ -599,12 +607,15 @@ async fn poll_loop(
     let mut matchup_key: Option<(i64, i64)> = None;
     // Bounded retries for backfilling the post-game gold chart from the LCU.
     let mut timeline_backfill_tries: u32 = 0;
+    // The game whose summary already uses the match's own timeline.
+    let mut timeline_done: i64 = 0;
     // Re-fetches of an incomplete live-game roster, and when the last ran.
     let mut roster_refetches: u32 = 0;
     let mut last_roster_refetch: Option<std::time::Instant> = None;
     // One notification per ready check; reset once the phase moves on, so a
     // declined check followed by a new one notifies again.
     let mut ready_check_notified = false;
+    let mut failed_polls: u32 = 0;
 
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -612,7 +623,14 @@ async fn poll_loop(
         let phase = match lcu::get_gameflow_phase(&creds).await {
             Ok(p) => {
                 log::debug!("Phase: {}", p);
+                failed_polls = 0;
                 p
+            }
+            // One slow or dropped answer is not a closed client. Reconnecting
+            // mid-game throws away the game's snapshots, so be sure first.
+            Err(_) if failed_polls < 2 => {
+                failed_polls += 1;
+                continue;
             }
             Err(_) => {
                 let mut s = state.lock().await;
@@ -997,7 +1015,7 @@ async fn poll_loop(
                 }
             }
         } else if phase == "InProgress" || phase == "GameStart" {
-            let (already_in_game, mut me, clock, record) = {
+            let (already_in_game, mut me, clock, record, encoder) = {
                 let s = state.lock().await;
                 let clock = s.live_game.as_ref()
                     .and_then(|lg| lg.live_data.as_ref())
@@ -1008,12 +1026,22 @@ async fn poll_loop(
                     name: s.summoner_name.clone().unwrap_or_default(),
                     champion_id: s.champion_id,
                 };
-                (s.status == ConnectionStatus::InGame, me, clock, s.record_games && recorder::SUPPORTED)
+                (s.status == ConnectionStatus::InGame, me, clock, s.record_games && recorder::SUPPORTED,
+                 recorder::Encoder::from_setting(&s.video_encoder, s.gpu_encoder_failed))
             };
             let my_name = me.name.clone();
             if record {
                 let (rec, app) = (rec.clone(), app_handle.clone());
-                let _ = tokio::task::spawn_blocking(move || recorder::tick(&rec, &app, clock)).await;
+                let gpu_failed = tokio::task::spawn_blocking(move || recorder::tick(&rec, &app, clock, encoder)).await.unwrap_or(false);
+                if gpu_failed {
+                    let mut s = state.lock().await;
+                    if !s.gpu_encoder_failed {
+                        log::warn!("recording: the graphics card's encoder failed; \"auto\" uses the processor from now on");
+                        s.gpu_encoder_failed = true;
+                        save_config(&app_handle, &s);
+                        let _ = app_handle.emit("app-state-changed", s.clone());
+                    }
+                }
             }
             if !already_in_game {
                 // The client sometimes gives no summoner id or name right
@@ -1059,17 +1087,17 @@ async fn poll_loop(
                     Err(e) => log::warn!("Failed to fetch live game: {}", e),
                 }
             } else {
-                // Poll live client data API for real-time stats
+                // Poll live client data API for real-time stats. Asked before
+                // taking the lock: the overlay's TAB check needs it 20x a second.
+                let answer = lcu::fetch_live_data().await;
                 let mut s = state.lock().await;
-                if let Some(ref mut live) = s.live_game {
-                    match lcu::poll_live_game_data(live, &my_name).await {
-                        Ok(_) => {
-                            let _ = app_handle.emit("app-state-changed", s.clone());
-                        }
-                        Err(e) => {
-                            log::debug!("Live client poll: {}", e);
-                        }
+                match (answer, s.live_game.as_mut()) {
+                    (Ok((raw, polled_at)), Some(live)) => {
+                        lcu::apply_live_data(live, &raw, polled_at, &my_name);
+                        let _ = app_handle.emit("app-state-changed", s.clone());
                     }
+                    (Err(e), _) => log::debug!("Live client poll: {}", e),
+                    _ => {}
                 }
                 // The roster is fetched once, at GameStart, and the LCU
                 // session sometimes lists a team short then (an enemy top
@@ -1103,12 +1131,16 @@ async fn poll_loop(
                 }
             }
         } else if phase == "WaitingForStats" || phase == "EndOfGame" {
-            let mut s = state.lock().await;
-            if s.status != ConnectionStatus::PostGame && !s.post_game_dismissed {
+            // Nothing below holds the lock while it waits for the client.
+            let opening = {
+                let s = state.lock().await;
+                s.status != ConnectionStatus::PostGame && !s.post_game_dismissed
+            };
+            if opening {
                 // Transition into post-game: fetch stats once
                 match lcu::get_end_of_game_stats(&creds).await {
                     Ok(mut stats) => {
-                        s.status = ConnectionStatus::PostGame;
+                        let s = state.lock().await;
                         // Compute phase stats and gold timeline from live game snapshots
                         if let Some(ref live_game) = s.live_game {
                             if let Some(ref live_data) = live_game.live_data {
@@ -1135,6 +1167,8 @@ async fn poll_loop(
                                 }
                             }
                         }
+                        let has_goal = s.game_goal.is_some();
+                        drop(s);
                         // No snapshots (app started mid-game, or Live Client
                         // Data never answered) means an empty chart. The LCU
                         // has the real timeline — try it now, and keep retrying
@@ -1142,23 +1176,31 @@ async fn poll_loop(
                         // the game ends.
                         if stats.gold_timeline.is_empty() && stats.game_id > 0 {
                             match lcu::get_gold_timeline_for_game(&creds, stats.game_id).await {
-                                Ok((timeline, deaths)) => {
-                                    stats.gold_timeline = timeline;
-                                    stats.death_events = deaths;
+                                Ok(timeline) => {
+                                    timeline.apply_to(&mut stats);
+                                    timeline_done = stats.game_id;
                                     log::info!("Gold timeline backfilled from LCU at post-game transition");
                                 }
                                 Err(e) => log::info!("Gold timeline not ready yet: {}", e),
                             }
                         }
+                        let current_queue = if has_goal {
+                            lcu::get_current_queue(&creds).await.map(|(id, _)| id).unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        let mut s = state.lock().await;
+                        s.status = ConnectionStatus::PostGame;
                         stats.mistakes = detect_mistakes(&s);
                         timeline_backfill_tries = 0;
                         // Check the game against the active goal. The queue comes
                         // from the gameflow session, falling back to the one seen
                         // when the game started in case it is gone by EndOfGame.
                         if let Some(goal) = s.game_goal.clone() {
-                            let queue_id = match lcu::get_current_queue(&creds).await.map(|(id, _)| id) {
-                                Ok(id) if id > 0 => id,
-                                _ => s.live_game.as_ref().map(|g| g.queue_id).unwrap_or(0),
+                            let queue_id = if current_queue > 0 {
+                                current_queue
+                            } else {
+                                s.live_game.as_ref().map(|g| g.queue_id).unwrap_or(0)
                             };
                             let seen = s.goal_history.iter().any(|o| o.game_id == stats.game_id);
                             if GOAL_QUEUES.contains(&queue_id) && !seen {
@@ -1193,20 +1235,21 @@ async fn poll_loop(
                     Err(e) => log::warn!("Failed to fetch post-game stats: {}", e),
                 }
             } else {
-                // Already in post-game. Retry the backfill until the LCU has
-                // indexed the match, so the user does not have to leave and
-                // re-open the game to see the chart.
-                let pending = s.post_game.as_ref()
-                    .map(|p| p.gold_timeline.is_empty() && p.game_id > 0)
-                    .unwrap_or(false);
-                if pending && timeline_backfill_tries < 15 {
+                // Already in post-game. Retry until the LCU has indexed the
+                // match: its timeline has real gold, where the live data only
+                // has item values.
+                let pending = state.lock().await.post_game.as_ref()
+                    .filter(|p| p.game_id > 0 && p.game_id != timeline_done)
+                    .map(|p| p.game_id);
+                if let Some(game_id) = pending.filter(|_| timeline_backfill_tries < 15) {
                     timeline_backfill_tries += 1;
-                    let game_id = s.post_game.as_ref().map(|p| p.game_id).unwrap_or(0);
-                    if let Ok((timeline, deaths)) = lcu::get_gold_timeline_for_game(&creds, game_id).await {
-                        if !timeline.is_empty() {
-                            if let Some(ref mut pg) = s.post_game {
-                                pg.gold_timeline = timeline;
-                                pg.death_events = deaths;
+                    if let Ok(timeline) = lcu::get_gold_timeline_for_game(&creds, game_id).await {
+                        if !timeline.gold.is_empty() {
+                            timeline_done = game_id;
+                            let mut s = state.lock().await;
+                            // Another match may have been opened meanwhile.
+                            if let Some(pg) = s.post_game.as_mut().filter(|p| p.game_id == game_id) {
+                                timeline.apply_to(pg);
                             }
                             let _ = app_handle.emit("app-state-changed", s.clone());
                             log::info!("Gold timeline backfilled after {} tries", timeline_backfill_tries);
@@ -1245,12 +1288,13 @@ async fn poll_loop(
                 // Refresh match history and ranked stats (delay for API indexing)
                 drop(s);
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let (history, ranked) = tokio::join!(lcu::get_match_history(&creds), lcu::get_ranked_stats(&creds));
                 let mut s = state.lock().await;
-                if let Ok(history) = lcu::get_match_history(&creds).await {
+                if let Ok(history) = history {
                     relink_recordings(&app_handle, &history);
                     set_match_history(&mut s, history);
                 }
-                if let Ok(ranked) = lcu::get_ranked_stats(&creds).await {
+                if let Ok(ranked) = ranked {
                     // Record LP if it changed
                     let should_record = s.ranked.as_ref()
                         .map(|old| old.lp != ranked.lp || old.tier != ranked.tier || old.rank != ranked.rank)
@@ -1285,24 +1329,24 @@ async fn poll_loop(
 
 #[tauri::command]
 async fn apply_build_now(state: tauri::State<'_, SharedState>) -> Result<(), String> {
-    let s = state.lock().await;
     let creds = lcu::read_lockfile().ok_or("League client not found")?;
-
-    if let Some(ref build) = s.build {
-        if let Some(ref runes) = build.runes {
-            let name = rune_page_name(&creds, s.champion_id, s.matchup.as_ref().map(|m| m.opponent_id)).await;
-            lcu::apply_runes(&creds, runes, &name).await?;
-        }
-        if let Some([s1, s2]) = build.summoner_spells {
-            lcu::apply_summoner_spells(&creds, s1, s2).await?;
-        }
-        if let (Some(sid), Some(cid)) = (s.summoner_id, s.champion_id) {
-            lcu::apply_item_set(&creds, sid, cid, build, s.build_alternatives.as_ref(), s.team_items.as_ref()).await?;
-        }
-        Ok(())
-    } else {
-        Err("No build available".to_string())
+    let (build, alts, team, summoner_id, champion_id, opponent_id) = {
+        let s = state.lock().await;
+        let build = s.build.clone().ok_or("No build available")?;
+        (build, s.build_alternatives.clone(), s.team_items.clone(), s.summoner_id, s.champion_id,
+         s.matchup.as_ref().map(|m| m.opponent_id))
+    };
+    if let Some(ref runes) = build.runes {
+        let name = rune_page_name(&creds, champion_id, opponent_id).await;
+        lcu::apply_runes(&creds, runes, &name).await?;
     }
+    if let Some([s1, s2]) = build.summoner_spells {
+        lcu::apply_summoner_spells(&creds, s1, s2).await?;
+    }
+    if let (Some(sid), Some(cid)) = (summoner_id, champion_id) {
+        lcu::apply_item_set(&creds, sid, cid, &build, alts.as_ref(), team.as_ref()).await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1344,11 +1388,12 @@ async fn select_build_option(
         let champion_id = s.champion_id;
         let alts = s.build_alternatives.clone();
         let team = s.team_items.clone();
+        let opponent = s.matchup.as_ref().map(|m| m.opponent_id);
         drop(s);
 
         if let Some(ref runes) = build.runes {
             if category == "runes" {
-                let name = rune_page_name(&creds, champion_id, None).await;
+                let name = rune_page_name(&creds, champion_id, opponent).await;
                 let _ = lcu::apply_runes(&creds, runes, &name).await;
             }
         }
@@ -1439,12 +1484,63 @@ async fn set_game_goal(
 #[tauri::command]
 async fn speak(
     text: String,
+    kind: String,
     state: tauri::State<'_, SharedState>,
 ) -> Result<(), String> {
-    let enabled = state.lock().await.tts_enabled;
+    let (enabled, volume) = {
+        let s = state.lock().await;
+        let on = match kind.as_str() {
+            "objective" => s.cue_objectives,
+            "recall" => s.cue_recall,
+            "ward" => s.cue_wards,
+            "item" => s.cue_items,
+            _ => true,
+        };
+        (s.tts_enabled && on, s.cue_volume)
+    };
     if enabled {
-        tts::speak(&text);
+        tts::speak(&text, volume);
     }
+    Ok(())
+}
+
+/// Which voice cues are spoken, and how loud (0-100).
+#[tauri::command]
+async fn set_voice_cues(
+    objectives: bool,
+    recall: bool,
+    wards: bool,
+    items: bool,
+    volume: u8,
+    state: tauri::State<'_, SharedState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    let mut s = state.lock().await;
+    s.cue_objectives = objectives;
+    s.cue_recall = recall;
+    s.cue_wards = wards;
+    s.cue_items = items;
+    s.cue_volume = volume.min(100);
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    Ok(())
+}
+
+/// What encodes recordings. Choosing again gives the graphics card a new try.
+#[tauri::command]
+async fn set_video_encoder(
+    encoder: String,
+    state: tauri::State<'_, SharedState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    if !["auto", "gpu", "cpu"].contains(&encoder.as_str()) {
+        return Err("Unknown encoder".into());
+    }
+    let mut s = state.lock().await;
+    s.video_encoder = encoder;
+    s.gpu_encoder_failed = false;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
     Ok(())
 }
 
@@ -1891,7 +1987,20 @@ pub fn run() {
 
     let state: SharedState = Arc::new(Mutex::new(AppState::default()));
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must be the first plugin. A second start only brings this window to the
+    // front: two copies spoke every cue twice, wrote runes and item sets twice
+    // and fought over the same recording. macOS does this by itself.
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        log::info!("already running: showing the open window");
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }));
+    let builder = builder
         .manage(recorder::SharedRecorder::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1923,6 +2032,8 @@ pub fn run() {
             set_flash_key,
             set_game_goal,
             speak,
+            set_voice_cues,
+            set_video_encoder,
             list_capture_windows,
             set_record_games,
             list_recordings,
@@ -1949,6 +2060,13 @@ pub fn run() {
                 s.region = cfg.region;
                 s.auto_apply = cfg.auto_apply;
                 s.tts_enabled = cfg.tts_enabled;
+                s.cue_objectives = cfg.cue_objectives;
+                s.cue_recall = cfg.cue_recall;
+                s.cue_wards = cfg.cue_wards;
+                s.cue_items = cfg.cue_items;
+                s.cue_volume = cfg.cue_volume;
+                s.gpu_encoder_failed = cfg.gpu_encoder_failed;
+                s.video_encoder = cfg.video_encoder;
                 s.record_games = cfg.record_games;
                 s.match_found_notify = cfg.match_found_notify;
                 s.recording_permission = recorder::has_permission();

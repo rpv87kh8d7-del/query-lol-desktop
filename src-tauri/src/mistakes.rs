@@ -1,7 +1,7 @@
 //! Post-game mistake detection for the local player's own game.
 //!
 //! Runs once, when the game ends, over a 1-second trace of the local player
-//! (`TraceSample`, recorded by `poll_live_game_data`) and the death times of
+//! (`TraceSample`, recorded by `apply_live_data`) and the death times of
 //! the Live Client event feed. The 30-second `PlayerSnapshot`s are too coarse
 //! for this and carry total gold rather than gold in hand.
 //!

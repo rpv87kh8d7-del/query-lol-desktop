@@ -251,7 +251,7 @@ export function RecordingCard({ rec, onWatch, compact }: {
           <span className="rec-thumb-play"><Icon name="play" size={14} /></span>
         </button>
         <div className="rec-card-body">
-          <div className="rec-compact-title">Your game is ready to watch</div>
+          <div className="rec-compact-title">{rec.interrupted ? `Only ${fmtClock(rec.duration_secs)} of your game was recorded` : "Your game is ready to watch"}</div>
           <div className="rec-meta">
             {[best ? `Opens at your ${best.title.toLowerCase()} · ${fmtClock(best.time - LEAD)}` : fmtClock(gameLength(rec)),
               keyMoments ? `${keyMoments} key moments` : null, fmtSize(rec.bytes)].filter(Boolean).join(" · ")}

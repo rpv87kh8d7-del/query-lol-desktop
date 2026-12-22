@@ -18,8 +18,25 @@ pub struct UserConfig {
     pub auto_apply: bool,
     #[serde(default)]
     pub tts_enabled: bool,
+    /// Which voice cues are spoken while `tts_enabled`, and how loud (0-100).
+    #[serde(default = "default_true")]
+    pub cue_objectives: bool,
+    #[serde(default = "default_true")]
+    pub cue_recall: bool,
+    #[serde(default = "default_true")]
+    pub cue_wards: bool,
+    #[serde(default = "default_true")]
+    pub cue_items: bool,
+    #[serde(default = "default_volume")]
+    pub cue_volume: u8,
     #[serde(default)]
     pub record_games: bool,
+    /// "auto" | "gpu" | "cpu": what encodes recordings.
+    #[serde(default = "default_flash_key")]
+    pub video_encoder: String,
+    /// The graphics card's encoder has failed here: "auto" uses the processor.
+    #[serde(default)]
+    pub gpu_encoder_failed: bool,
     #[serde(default = "default_true")]
     pub match_found_notify: bool,
     #[serde(default = "default_flash_key")]
@@ -96,6 +113,7 @@ pub struct LpEntry {
 fn default_region() -> String { "euw".to_string() }
 fn default_true() -> bool { true }
 fn default_flash_key() -> String { "auto".to_string() }
+fn default_volume() -> u8 { 100 }
 fn default_overlay_scale() -> f64 { 1.0 }
 fn default_overlay_opacity() -> f64 { 0.9 }
 

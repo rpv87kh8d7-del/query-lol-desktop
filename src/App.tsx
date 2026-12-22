@@ -17,7 +17,7 @@ const UPSTREAM_UPDATES = false;
  *  during play, or to track enemy cooldowns. Off here:
  *  - enemy summoner spell timers and "X completed <item>" alerts
  *  - wave advice (Push wave / Freeze), the recall chip and "Recall ready" /
- *    "Place wards" voice cues, the vision chip
+ *    "Place your control ward" voice cues, the vision chip
  *  - live situational item advice (threat, penetration, anti-shield)
  *  - the in-game level plan with your / enemy spike notices (champ select
  *    keeps it: that is before the game)
@@ -140,7 +140,8 @@ interface PostGamePlayer {
 
 interface PhaseStats {
   phase: string;
-  cs_per_min: number;
+  /** null when the match timeline has no creep scores. */
+  cs_per_min: number | null;
   gold_per_min: number;
   kills: number;
   deaths: number;
@@ -217,6 +218,7 @@ interface LivePlayerStats {
   spell1_id: number;
   spell2_id: number;
   ward_score: number;
+  is_dead?: boolean;
 }
 
 interface LiveGameData {
@@ -409,6 +411,13 @@ interface AppState {
   ban_phase_active: boolean;
   auto_apply: boolean;
   tts_enabled: boolean;
+  cue_objectives: boolean;
+  cue_recall: boolean;
+  cue_wards: boolean;
+  cue_items: boolean;
+  cue_volume: number;
+  video_encoder: string;
+  gpu_encoder_failed: boolean;
   record_games: boolean;
   match_found_notify: boolean;
   recording_supported: boolean;
@@ -2788,6 +2797,10 @@ const OVERLAY_POSITIONS = [
 ];
 
 const OVERLAY_SCALES = [80, 90, 100, 110, 120, 130].map(v => ({ value: String(v), label: `${v}%` }));
+const CUE_VOLUMES = [20, 40, 60, 80, 100].map(v => ({ value: String(v), label: `${v}%` }));
+const VIDEO_ENCODERS = [
+  { value: "auto", label: "Automatic" }, { value: "gpu", label: "Graphics card" }, { value: "cpu", label: "Processor" },
+];
 const OVERLAY_OPACITIES = [
   { value: "50", label: "50% (see-through)" }, { value: "70", label: "70%" },
   { value: "90", label: "90% (default)" }, { value: "100", label: "100% (solid)" },
@@ -2809,6 +2822,9 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
   const [open, setOpen] = useState(false);
   const ref = useDismiss(open, () => setOpen(false));
   const set = (cmd: string, args: Record<string, unknown>) => invoke(cmd, args).catch(() => {});
+  const setCues = (change: { objectives?: boolean; recall?: boolean; wards?: boolean; items?: boolean; volume?: number }) => set("set_voice_cues", {
+    objectives: state.cue_objectives, recall: state.cue_recall, wards: state.cue_wards, items: state.cue_items, volume: state.cue_volume, ...change,
+  });
   return (
     <div className="settings-anchor" ref={ref}>
       <button type="button" className={`q-btn q-btn-secondary q-btn-icon ${open ? "is-on" : ""}`}
@@ -2828,6 +2844,31 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
             <h4 className="q-label">In game</h4>
             <Toggle label="Voice cues" hint={IN_GAME_ADVICE ? "Recall ready, objective spawns, wards" : "Objective spawns"}
               checked={state.tts_enabled} onChange={() => set("set_tts_enabled", { enabled: !state.tts_enabled })} />
+            {state.tts_enabled && (
+              <div className="settings-sub">
+                <Toggle label="Objectives" hint="30 s before dragon, Baron, Herald, Voidgrubs"
+                  checked={state.cue_objectives} onChange={() => setCues({ objectives: !state.cue_objectives })} />
+                {IN_GAME_ADVICE && (
+                  <>
+                    <Toggle label="Recall" hint="When you can afford the next item"
+                      checked={state.cue_recall} onChange={() => setCues({ recall: !state.cue_recall })} />
+                    <Toggle label="Wards" hint="Low vision with a Control Ward in your bag"
+                      checked={state.cue_wards} onChange={() => setCues({ wards: !state.cue_wards })} />
+                    <Toggle label="Enemy items" hint="When an enemy finishes an item"
+                      checked={state.cue_items} onChange={() => setCues({ items: !state.cue_items })} />
+                  </>
+                )}
+                <div className="settings-row">
+                  <span className="settings-row-label">Volume</span>
+                  <span className="settings-inline">
+                    <Select label="Voice cue volume" value={String(state.cue_volume)} options={CUE_VOLUMES}
+                      onChange={(v) => setCues({ volume: Number(v) })} />
+                    <button type="button" className="q-btn q-btn-secondary settings-test"
+                      onClick={() => set("speak", { text: "Drake spawning in 30 seconds", kind: "test" })}>Test</button>
+                  </span>
+                </div>
+              </div>
+            )}
             <div className="settings-row">
               <span className="settings-row-label">Flash key</span>
               <Segmented label="Flash key" size="sm" value={state.flash_key}
@@ -2861,6 +2902,21 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
               <h4 className="q-label">Recording</h4>
               <Toggle label="Record games" hint="Keeps the last 10 · about 1.6 GB each"
                 checked={state.record_games} onChange={() => set("set_record_games", { enabled: !state.record_games })} />
+              {state.record_games && navigator.userAgent.includes("Windows") && (
+                <>
+                  <div className="settings-row">
+                    <span className="settings-row-label">Video encoder</span>
+                    <Select label="Video encoder" value={state.video_encoder} options={VIDEO_ENCODERS}
+                      onChange={(encoder) => set("set_video_encoder", { encoder })} />
+                  </div>
+                  <p className="settings-note">
+                    {state.video_encoder === "gpu" ? "1080p at 60 fps. Stops if the graphics card's encoder fails."
+                      : state.video_encoder === "cpu" ? "720p at 30 fps. Uses some of the processor while you play."
+                      : state.gpu_encoder_failed ? "The graphics card's encoder failed, so games are recorded on the processor (720p, 30 fps). Pick Automatic again to retry."
+                      : "The graphics card (1080p, 60 fps); switches to the processor (720p, 30 fps) if it fails."}
+                  </p>
+                </>
+              )}
             </div>
           )}
           <div className="settings-group">
@@ -2888,7 +2944,7 @@ function App() {
     draft: null, ranked: null, lp_history: [], ban_suggestions: [], comfort_picks: [], prediction: null,
     match_history: [], live_game: null, post_game: null,
     game_mode: "classic", aram_bench: [], recommendations: [], ban_phase_active: false,
-    auto_apply: true, tts_enabled: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
+    auto_apply: true, tts_enabled: false, cue_objectives: true, cue_recall: true, cue_wards: true, cue_items: true, cue_volume: 100, video_encoder: "auto", gpu_encoder_failed: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
     game_goal: null, goal_history: [], team_items: null, overlay_scale: 1, overlay_opacity: 0.9,
   });
   const [runesLoaded, setRunesLoaded] = useState(false);
@@ -5323,7 +5379,7 @@ function useAlertManager(
         time: gameTime,
       }, ...prev].slice(0, 5));
       if (!opts.noSpeak) {
-        invoke("speak", { text: opts.speak ?? text }).catch(() => {});
+        invoke("speak", { text: opts.speak ?? text, kind: "item" }).catch(() => {});
       }
     },
   }), [setAlerts]);
@@ -5668,7 +5724,8 @@ function PerformancePanel({ player, duration, tier, phases }: {
   // Per-phase derived series (used in tiles where data is available)
   const phaseLabels = phases.map(p => p.phase);
   const phaseKda = phases.map(p => p.deaths === 0 ? p.kills + p.assists : (p.kills + p.assists) / p.deaths);
-  const phaseCs = phases.map(p => p.cs_per_min);
+  // All or nothing: a gap would put the values under the wrong phase.
+  const phaseCs = phases.every(p => p.cs_per_min != null) ? phases.map(p => p.cs_per_min ?? 0) : undefined;
   const phaseGold = phases.map(p => p.gold_per_min);
   const phaseKDAStr = phases.map(p => `${p.kills}/${p.deaths}/${p.assists}`);
 
@@ -6098,11 +6155,13 @@ function DamageProfilePanel({ stats }: { stats: PostGameStats }) {
   );
 }
 
-type PgMetric = "damage" | "gold" | "vision";
+type PgMetric = "damage" | "taken" | "gold" | "vision" | "wards";
 const PG_METRIC: Record<PgMetric, { label: string; get: (p: PostGamePlayer) => number; fmt: (v: number) => string }> = {
   damage: { label: "Damage", get: p => p.total_damage, fmt: formatNumber },
+  taken: { label: "Taken", get: p => p.damage_taken, fmt: formatNumber },
   gold: { label: "Gold", get: p => p.gold_earned, fmt: formatNumber },
   vision: { label: "Vision", get: p => p.vision_score, fmt: v => String(v) },
+  wards: { label: "Wards", get: p => p.wards_placed, fmt: v => String(v) },
 };
 
 /** Per-team bests: one gold mark per column instead of red/green per cell. */
@@ -6247,10 +6306,13 @@ function postGameHighlights(stats: PostGameStats, ranking: Map<PostGamePlayer, P
   else if (top(team, p => p.total_damage)) out.push({ text: "Most damage on your team", tone: "good" });
   if (top(team, p => p.kill_participation)) out.push({ text: "Highest kill participation on your team", tone: "good" });
   if (top(all, p => p.cs)) out.push({ text: "Most CS in the game", tone: "good" });
+  if (top(all, p => p.objective_damage ?? 0)) out.push({ text: "Most objective damage in the game", tone: "good" });
   if (top(all, p => p.vision_score)) out.push({ text: "Highest vision score in the game", tone: "good" });
   if (top(team, p => p.self_mitigated)) out.push({ text: "Most damage mitigated on your team", tone: "good" });
   if (opp && oppName) {
     if (local.deaths < opp.deaths) out.push({ text: `Fewer deaths than ${oppName}`, tone: "good" });
+    const goldLead = local.gold_earned - opp.gold_earned;
+    if (goldLead >= 1000) out.push({ text: `${pgK(goldLead)} more gold than ${oppName}`, tone: "good" });
     if (local.total_damage > opp.total_damage) out.push({ text: `More damage than ${oppName}`, tone: "info" });
     if (local.vision_score / mins < 0.7 * (opp.vision_score / mins)) out.push({ text: `Less vision than ${oppName}`, tone: "bad" });
   }
@@ -6371,7 +6433,7 @@ function PerformanceOverview({ scores }: { scores: PgScores }) {
               <div className="pgo-card-head">
                 <span className="pgo-card-name">
                   <span>{c.name}</span>
-                  {verdict && <span className={`pgo-verdict is-${tone}`}>{verdict}</span>}
+                  {verdict && <span className={`pgo-verdict is-${c.ahead * 2 > c.judged ? "good" : c.ahead * 2 === c.judged ? "mid" : "bad"}`}>{verdict}</span>}
                 </span>
                 <span className={`pgo-score is-${tone}`}>{c.score}<small>/100</small></span>
               </div>
@@ -6409,12 +6471,13 @@ function PhaseCard({ local, opponent }: { local: PostGamePlayer; opponent: PostG
       {local.phase_stats.map(ph => {
         const m = ph.phase.match(/^(\S+)\s*\((.*)\)$/);
         const opp = opponent?.phase_stats?.find(o => o.phase === ph.phase);
-        const tone = opp ? (ph.cs_per_min > opp.cs_per_min ? "good" : ph.cs_per_min < opp.cs_per_min ? "bad" : "even") : "even";
+        const cs = ph.cs_per_min, oppCs = opp?.cs_per_min ?? null;
+        const tone = cs == null || oppCs == null ? "even" : cs > oppCs ? "good" : cs < oppCs ? "bad" : "even";
         return (
           <div key={ph.phase} className="pg-phase-grid pg-phase-row">
             <span className="pg-phase-name">{m ? m[1] : ph.phase}{m && <small>{m[2].replace("-", "–").replace("m", " min")}</small>}</span>
-            <span><b className={`is-${tone}`}>{ph.cs_per_min.toFixed(1)}</b>{opp && <small>{oppChamp?.name ?? "Opp."} {opp.cs_per_min.toFixed(1)}</small>}</span>
-            <span>{Math.round(ph.gold_per_min)}</span>
+            <span><b className={`is-${tone}`}>{cs == null ? "–" : cs.toFixed(1)}</b>{oppCs != null && <small>{oppChamp?.name ?? "Opp."} {oppCs.toFixed(1)}</small>}</span>
+            <span>{Math.round(ph.gold_per_min)}{opp && <small>{oppChamp?.name ?? "Opp."} {Math.round(opp.gold_per_min)}</small>}</span>
             <span>{ph.kills} / {ph.deaths} / {ph.assists}</span>
           </div>
         );
@@ -6973,17 +7036,22 @@ function BuildCard({ build, alternatives, matchup, championId, runesLoaded }: {
 
 // --- Overlay Window ---
 
+const CONTROL_WARD_ID = 2055;
+
 function OverlayApp() {
   const [state, setState] = useState<AppState | null>(null);
 
   useEffect(() => {
-    // Poll state every second (more reliable than event listener for overlay)
+    // The backend sends the state every second in game. Ask for it only when
+    // nothing has arrived for a while (an event missed by a hidden window):
+    // doing both all the time rendered the overlay twice a second.
+    let last = Date.now();
     const poll = setInterval(() => {
+      if (Date.now() - last < 2500) return;
       invoke<AppState>("get_state").then(setState).catch(() => {});
     }, 1000);
-    // Also listen for events
-    invoke<AppState>("get_state").then(setState);
-    const unlisten = listen<AppState>("app-state-changed", (e) => setState(e.payload));
+    invoke<AppState>("get_state").then(setState).catch(() => {});
+    const unlisten = listen<AppState>("app-state-changed", (e) => { last = Date.now(); setState(e.payload); });
     ensureVersion().then(() => { loadChampionData(); loadItemData(); });
     return () => { clearInterval(poll); unlisten.then(fn => fn()); };
   }, []);
@@ -6994,6 +7062,26 @@ function OverlayApp() {
   // Death timer prediction
   const deathTrack = useRef<Map<string, { prevDeaths: number; deathTime: number; level: number; deathLevel: number }>>(new Map());
   const [deadEnemies, setDeadEnemies] = useState<Array<{ key: string; pos: string; champId: number; remaining: number }>>([]);
+
+  // What the voice cues have already said, in game time. This window lives as
+  // long as the app, so it must start over with each game: otherwise the first
+  // dragon was only announced in the first game of a session, and recall and
+  // ward cues stayed silent until a game outlasted the previous one.
+  const recallTtsCd = useRef<number>(-100);
+  const visionTtsCd = useRef<number>(-100);
+  const objSpoken = useRef<Set<number>>(new Set()).current;
+  const lastGameTime = useRef(0);
+  useEffect(() => {
+    const t = state?.live_game?.live_data?.game_time;
+    if (state && !state.live_game || (t != null && t < lastGameTime.current - 30)) {
+      recallTtsCd.current = -100;
+      visionTtsCd.current = -100;
+      objSpoken.clear();
+      deathTrack.current.clear();
+      lastGameTime.current = 0;
+    }
+    if (t != null) lastGameTime.current = t;
+  }, [state]);
 
   useEffect(() => {
     const game = state?.live_game;
@@ -7035,8 +7123,6 @@ function OverlayApp() {
     setDeadEnemies(dead);
   }, [state]);
 
-  const recallTtsCd = useRef<number>(-100);
-
   // Recall TTS — fire once per session when an item becomes affordable.
   useEffect(() => {
     const game = state?.live_game;
@@ -7053,7 +7139,7 @@ function OverlayApp() {
           const gameTime = ld.game_time;
           if (gameTime - recallTtsCd.current >= 90) {
             recallTtsCd.current = gameTime;
-            invoke("speak", { text: `Recall ready, ${item.name}` }).catch(() => {});
+            invoke("speak", { text: `Recall ready, ${item.name}`, kind: "recall" }).catch(() => {});
           }
         }
         break;
@@ -7061,8 +7147,9 @@ function OverlayApp() {
     }
   }, [state]);
 
-  // Vision target TTS — periodic reminder when far below benchmark
-  const visionTtsCd = useRef<number>(-100);
+  // Vision target TTS — periodic reminder when far below benchmark, and only
+  // with a Control Ward in the inventory. The game does not report trinket
+  // charges, so without one it told players to place wards they did not have.
   useEffect(() => {
     const game = state?.live_game;
     const ld = game?.live_data;
@@ -7070,7 +7157,7 @@ function OverlayApp() {
     const gameTime = ld.game_time;
     if (gameTime < 6 * 60) return;
     const me = findMe(game, state?.summoner_name);
-    if (!me?.live) return;
+    if (!me?.live || me.live.is_dead || !me.live.items.includes(CONTROL_WARD_ID)) return;
     const minutes = gameTime / 60;
     const posLower = (me.position || "").toLowerCase();
     const benchmark = (posLower.startsWith("uti") || posLower.startsWith("sup")) ? 1.5
@@ -7081,13 +7168,12 @@ function OverlayApp() {
     const ratio = me.live.ward_score / targetVision;
     if (ratio < 0.5 && gameTime - visionTtsCd.current > 180) {
       visionTtsCd.current = gameTime;
-      invoke("speak", { text: "Place wards" }).catch(() => {});
+      invoke("speak", { text: "Place your control ward", kind: "ward" }).catch(() => {});
     }
   }, [state]);
 
   // Objective spawn TTS — fire once per cycle when ETA crosses 30s.
   // Keyed by spawnTime so each individual respawn instance triggers exactly once.
-  const objSpoken = useRef<Set<number>>(new Set()).current;
   useEffect(() => {
     const game = state?.live_game;
     const ld = game?.live_data;
@@ -7096,7 +7182,7 @@ function OverlayApp() {
     for (const s of spawns) {
       if (s.eta > 0 && s.eta <= 30 && !objSpoken.has(s.spawnTime)) {
         objSpoken.add(s.spawnTime);
-        invoke("speak", { text: `${s.label} spawning in 30 seconds` }).catch(() => {});
+        invoke("speak", { text: `${s.label} spawning in 30 seconds`, kind: "objective" }).catch(() => {});
       }
     }
   }, [state]);

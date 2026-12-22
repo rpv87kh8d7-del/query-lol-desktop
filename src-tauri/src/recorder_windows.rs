@@ -12,7 +12,7 @@
 use super::{CaptureWindow, EncoderGate, Gate, RecordingResult};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, HSTRING};
@@ -32,13 +32,34 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClientRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    EnumWindows, GetClientRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
 };
 
+/// Output size, rate and which encoder makes it.
+#[derive(Clone, Copy)]
+struct Profile {
+    max_width: u32,
+    fps: u32,
+    bitrate: u32,
+    /// Encode on the processor (Microsoft's software H.264 encoder). The GPU
+    /// still scales the picture, but its video encoder is never touched.
+    cpu: bool,
+}
 /// Same output as the macOS recorder, so files cost the same on both.
-const MAX_WIDTH: u32 = 1920;
-const FPS: u32 = 60;
-const VIDEO_BITRATE: u32 = 6_000_000;
+const GPU: Profile = Profile { max_width: 1920, fps: 60, bitrate: 6_000_000, cpu: false };
+/// Small enough not to slow the game down on four cores.
+const CPU: Profile = Profile { max_width: 1280, fps: 30, bitrate: 3_500_000, cpu: true };
+
+impl Profile {
+    fn frame_hns(&self) -> i64 {
+        HNS / self.fps as i64
+    }
+}
+
+/// One call into the encoder or the GPU taking this long means it is stuck.
+const STUCK_AFTER: Duration = Duration::from_secs(10);
+/// No frame written for this long, with the game window up, means the same.
+const SILENT_AFTER: Duration = Duration::from_secs(20);
 /// The Media Foundation AAC encoder only takes 12000/16000/20000/24000
 /// bytes per second; 16000 is 128 kbps.
 const AUDIO_BYTES_PER_SEC: u32 = 16_000;
@@ -48,7 +69,6 @@ const CHANNELS: u32 = 2;
 const BLOCK_ALIGN: u32 = CHANNELS * 2;
 /// 100 ns units, Media Foundation's clock.
 const HNS: i64 = 10_000_000;
-const FRAME_HNS: i64 = HNS / FPS as i64;
 /// NV12 surfaces handed to the encoder. A slot is reused only once the
 /// encoder has consumed it; a frame arriving while all are busy is dropped.
 const RING: usize = 8;
@@ -210,15 +230,18 @@ struct Video {
     vdevice: ID3D11VideoDevice,
     vcontext: ID3D11VideoContext,
     out_size: (u32, u32),
+    fps: u32,
     ring: Vec<ID3D11Texture2D>,
     converter: Option<Converter>,
+    /// Processor encoding only: where a converted frame is read back from.
+    readback: Option<(ID3D11DeviceContext, ID3D11Texture2D)>,
 }
 
 impl Video {
     fn converter(&mut self, input_size: (u32, u32)) -> windows::core::Result<&Converter> {
         if self.converter.as_ref().map(|c| c.input_size) != Some(input_size) {
             self.converter = None;
-            let rate = DXGI_RATIONAL { Numerator: FPS, Denominator: 1 };
+            let rate = DXGI_RATIONAL { Numerator: self.fps, Denominator: 1 };
             let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 InputFrameRate: rate,
@@ -290,6 +313,58 @@ impl Video {
     }
 }
 
+impl Video {
+    /// The frame in ring slot `slot` as a buffer for the encoder.
+    fn buffer(&self, slot: usize) -> windows::core::Result<IMFMediaBuffer> {
+        let Some((context, staging)) = &self.readback else {
+            return unsafe {
+                let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &self.ring[slot], 0, false)?;
+                // Surface buffers report no length; the encoder needs one.
+                if let Ok(b2) = buffer.cast::<IMF2DBuffer>() {
+                    buffer.SetCurrentLength(b2.GetContiguousLength()?)?;
+                }
+                Ok(buffer)
+            };
+        };
+        let (w, h) = (self.out_size.0 as usize, self.out_size.1 as usize);
+        let len = w * h * 3 / 2;
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(len as u32)?;
+            context.CopyResource(staging, &self.ring[slot]);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let mut dst = std::ptr::null_mut();
+            let locked = buffer.Lock(&mut dst, None, None);
+            if locked.is_ok() {
+                // NV12: h rows of luma, then h/2 rows of chroma, `RowPitch`
+                // bytes apart in the texture and packed in the buffer.
+                for row in 0..h * 3 / 2 {
+                    std::ptr::copy_nonoverlapping((map.pData as *const u8).add(row * map.RowPitch as usize), dst.add(row * w), w);
+                }
+                let _ = buffer.Unlock();
+            }
+            context.Unmap(staging, 0);
+            locked?;
+            buffer.SetCurrentLength(len as u32)?;
+            Ok(buffer)
+        }
+    }
+}
+
+/// Marks a call into the writer or the GPU as running for as long as it lives.
+struct Busy<'a>(&'a Mutex<Option<Instant>>);
+impl<'a> Busy<'a> {
+    fn new(m: &'a Mutex<Option<Instant>>) -> Self {
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        Self(m)
+    }
+}
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 /// Shared by the capture callback, the audio thread and `stop`.
 struct Sink {
     writer: Mutex<Option<Unsafe<IMFSinkWriter>>>,
@@ -309,6 +384,16 @@ struct Sink {
     /// Frames the encoder skipped and that were written off.
     skipped: AtomicU64,
     failure: Mutex<Option<String>>,
+    profile: Profile,
+    /// When the call now running under the writer lock began. Its own lock,
+    /// so it can be read while that call never returns.
+    busy: Mutex<Option<Instant>>,
+    /// Wall-clock time of the last frame written.
+    last_written: Mutex<Option<Instant>>,
+    /// Video time (100 ns) of the last frame written.
+    video_hns: AtomicI64,
+    /// Given up on: nothing more is written.
+    dead: AtomicBool,
 }
 
 impl Sink {
@@ -321,6 +406,9 @@ impl Sink {
     }
 
     fn on_frame(&self, pool: &Direct3D11CaptureFramePool, device: &IDirect3DDevice, size: &Mutex<SizeInt32>) {
+        if self.dead.load(Ordering::Relaxed) {
+            return;
+        }
         let Ok(frame) = pool.TryGetNextFrame() else { return };
         let (Ok(content), Ok(ts)) = (frame.ContentSize(), frame.SystemRelativeTime()) else { return };
         {
@@ -334,6 +422,7 @@ impl Sink {
         }
         let guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         let Some(writer) = guard.as_ref() else { return };
+        let _busy = Busy::new(&self.busy);
         let ts = ts.Duration;
         let t = {
             let mut first = self.first_hns.lock().unwrap_or_else(|e| e.into_inner());
@@ -346,8 +435,8 @@ impl Sink {
             ts - f
         };
         let mut last = self.last_hns.lock().unwrap_or_else(|e| e.into_inner());
-        // Older Windows ignores MinUpdateInterval: cap at FPS ourselves.
-        if self.frames.load(Ordering::Relaxed) > 0 && t - *last < FRAME_HNS * 9 / 10 {
+        // Older Windows ignores MinUpdateInterval: cap the rate ourselves.
+        if self.frames.load(Ordering::Relaxed) > 0 && t - *last < self.profile.frame_hns() * 9 / 10 {
             return;
         }
         // Back-pressure: every ring slot still held by the encoder. Counted
@@ -376,21 +465,19 @@ impl Sink {
             let mut video = self.video.lock().unwrap_or_else(|e| e.into_inner());
             video.0.convert(&src, (content.Width as u32, content.Height as u32), slot)?;
             unsafe {
-                let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &video.0.ring[slot], 0, false)?;
-                // Surface buffers report no length; the encoder needs one.
-                if let Ok(b2) = buffer.cast::<IMF2DBuffer>() {
-                    buffer.SetCurrentLength(b2.GetContiguousLength()?)?;
-                }
+                let buffer = video.0.buffer(slot)?;
                 let sample = MFCreateSample()?;
                 sample.AddBuffer(&buffer)?;
                 sample.SetSampleTime(t)?;
-                sample.SetSampleDuration(FRAME_HNS)?;
+                sample.SetSampleDuration(self.profile.frame_hns())?;
                 writer.0.WriteSample(self.video_stream, &sample)
             }
         })();
         match result {
             Ok(()) => {
                 self.frames.fetch_add(1, Ordering::Relaxed);
+                self.video_hns.store(t, Ordering::Relaxed);
+                *self.last_written.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 *last = t;
             }
             Err(e) => self.fail(format!("video: {}", err(e))),
@@ -403,6 +490,7 @@ impl Sink {
         let Some(first) = *self.first_hns.lock().unwrap_or_else(|e| e.into_inner()) else { return };
         let guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         let Some(writer) = guard.as_ref() else { return };
+        let _busy = Busy::new(&self.busy);
         let mut next = self.audio_next.lock().unwrap_or_else(|e| e.into_inner());
         let frames = (pcm.len() / BLOCK_ALIGN as usize) as i64;
         let dur = frames * HNS / SAMPLE_RATE as i64;
@@ -478,11 +566,11 @@ fn media_type(major: &windows::core::GUID, sub: &windows::core::GUID) -> windows
     }
 }
 
-fn video_type(sub: &windows::core::GUID, size: (u32, u32)) -> windows::core::Result<IMFMediaType> {
+fn video_type(sub: &windows::core::GUID, size: (u32, u32), fps: u32) -> windows::core::Result<IMFMediaType> {
     let t = media_type(&MFMediaType_Video, sub)?;
     unsafe {
         t.SetUINT64(&MF_MT_FRAME_SIZE, ((size.0 as u64) << 32) | size.1 as u64)?;
-        t.SetUINT64(&MF_MT_FRAME_RATE, ((FPS as u64) << 32) | 1)?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1)?;
         t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
         t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
     }
@@ -502,25 +590,28 @@ fn audio_type(sub: &windows::core::GUID) -> windows::core::Result<IMFMediaType> 
 /// Creates the sink writer. Fragmented MP4 first: if the app dies mid-game
 /// the file still plays up to the last fragment, where a plain MP4 writes
 /// its index only at the end.
-fn sink_writer(path: &Path, manager: &IMFDXGIDeviceManager, fragmented: bool) -> windows::core::Result<IMFSinkWriter> {
+/// Without a device manager the encoder is the software one.
+fn sink_writer(path: &Path, manager: Option<&IMFDXGIDeviceManager>, fragmented: bool) -> windows::core::Result<IMFSinkWriter> {
     unsafe {
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 4)?;
         let attrs = attrs.unwrap();
         let container = if fragmented { MFTranscodeContainerType_FMPEG4 } else { MFTranscodeContainerType_MPEG4 };
         attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &container)?;
-        attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+        attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, manager.is_some() as u32)?;
         // Never block the capture thread; back-pressure is handled by
         // dropping frames when the ring is full.
         attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
-        attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, manager)?;
+        if let Some(manager) = manager {
+            attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, manager)?;
+        }
         MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)
     }
 }
 
 /// Keyframe interval and constant bitrate, set on the encoder itself; not
 /// every encoder honours `MF_MT_MAX_KEYFRAME_SPACING` on the media type.
-fn tune_encoder(writer: &IMFSinkWriter, stream: u32) {
+fn tune_encoder(writer: &IMFSinkWriter, stream: u32, profile: Profile) {
     unsafe {
         let mut p = std::ptr::null_mut();
         if writer.GetServiceForStream(stream, &windows::core::GUID::zeroed(), &ICodecAPI::IID, &mut p).is_err() || p.is_null() {
@@ -533,9 +624,13 @@ fn tune_encoder(writer: &IMFSinkWriter, stream: u32) {
                 log::warn!("recording: encoder ignored {guid:?}: {}", err(e));
             }
         };
-        set(&CODECAPI_AVEncMPVGOPSize, FPS * KEYFRAME_SECS);
+        set(&CODECAPI_AVEncMPVGOPSize, profile.fps * KEYFRAME_SECS);
+        if profile.cpu {
+            // Speed over quality: the game needs the processor more.
+            set(&CODECAPI_AVEncCommonQualityVsSpeed, 0);
+        }
         set(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR.0 as u32);
-        set(&CODECAPI_AVEncCommonMeanBitRate, VIDEO_BITRATE);
+        set(&CODECAPI_AVEncCommonMeanBitRate, profile.bitrate);
         set(&CODECAPI_AVEncCommonLowLatency, 1);
     }
 }
@@ -598,13 +693,16 @@ pub struct Recorder {
     audio_stop: Arc<AtomicBool>,
     audio: Option<std::thread::JoinHandle<()>>,
     path: PathBuf,
+    /// The recorded window, as a number so the recorder can change threads.
+    hwnd: usize,
 }
 
 impl Recorder {
     /// Starts recording the largest visible window whose title contains
-    /// `query` (case-insensitive).
-    pub fn start(query: &str, path: &Path) -> Result<Self, String> {
+    /// `query` (case-insensitive), encoding on the processor when `cpu`.
+    pub fn start(query: &str, path: &Path, cpu: bool) -> Result<Self, String> {
         init_com();
+        let profile = if cpu { CPU } else { GPU };
         let q = query.to_lowercase();
         let target = enum_windows()
             .into_iter()
@@ -627,7 +725,7 @@ impl Recorder {
                 .map_err(|e| format!("capture item: {}", err(e)))?
         };
         let size = item.Size().map_err(err)?;
-        let scale = (MAX_WIDTH as f64 / size.Width.max(1) as f64).min(1.0);
+        let scale = (profile.max_width as f64 / size.Width.max(1) as f64).min(1.0);
         let out_size = (((size.Width as f64 * scale) as u32) & !1, ((size.Height as f64 * scale) as u32) & !1);
 
         let ring = (0..RING)
@@ -654,30 +752,52 @@ impl Recorder {
                 .and_then(|c| c.cast())
                 .map_err(|e| format!("video context: {}", err(e)))?,
             out_size,
+            fps: profile.fps,
             ring,
             converter: None,
+            readback: if cpu {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: out_size.0,
+                    Height: out_size.1,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_NV12,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_STAGING,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    ..Default::default()
+                };
+                let mut tex = None;
+                unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(|e| format!("readback texture: {}", err(e)))?;
+                Some((unsafe { device.GetImmediateContext() }.map_err(err)?, tex.unwrap()))
+            } else {
+                None
+            },
         };
 
         let (writer, video_stream, audio_stream) = unsafe {
             let (mut token, mut manager) = (0u32, None);
-            MFCreateDXGIDeviceManager(&mut token, &mut manager).map_err(|e| format!("device manager: {}", err(e)))?;
-            let manager = manager.unwrap();
-            manager.ResetDevice(&device, token).map_err(|e| format!("device manager: {}", err(e)))?;
-            let writer = match sink_writer(path, &manager, true) {
+            if !cpu {
+                MFCreateDXGIDeviceManager(&mut token, &mut manager).map_err(|e| format!("device manager: {}", err(e)))?;
+                if let Some(m) = &manager {
+                    m.ResetDevice(&device, token).map_err(|e| format!("device manager: {}", err(e)))?;
+                }
+            }
+            let writer = match sink_writer(path, manager.as_ref(), true) {
                 Ok(w) => w,
                 Err(e) => {
                     log::warn!("recording: fragmented MP4 unavailable ({}); writing a plain MP4", err(e));
-                    sink_writer(path, &manager, false).map_err(|e| format!("sink writer: {}", err(e)))?
+                    sink_writer(path, manager.as_ref(), false).map_err(|e| format!("sink writer: {}", err(e)))?
                 }
             };
-            let out = video_type(&MFVideoFormat_H264, out_size).map_err(err)?;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, VIDEO_BITRATE).map_err(err)?;
-            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32).map_err(err)?;
-            out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, FPS * KEYFRAME_SECS).map_err(err)?;
+            let out = video_type(&MFVideoFormat_H264, out_size, profile.fps).map_err(err)?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, profile.bitrate).map_err(err)?;
+            out.SetUINT32(&MF_MT_MPEG2_PROFILE, (if cpu { eAVEncH264VProfile_Main } else { eAVEncH264VProfile_High }).0 as u32).map_err(err)?;
+            out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, profile.fps * KEYFRAME_SECS).map_err(err)?;
             let v = writer.AddStream(&out).map_err(|e| format!("video stream: {}", err(e)))?;
-            let input = video_type(&MFVideoFormat_NV12, out_size).map_err(err)?;
+            let input = video_type(&MFVideoFormat_NV12, out_size, profile.fps).map_err(err)?;
             writer.SetInputMediaType(v, &input, None).map_err(|e| format!("video input: {}", err(e)))?;
-            tune_encoder(&writer, v);
+            tune_encoder(&writer, v, profile);
 
             let aac = audio_type(&MFAudioFormat_AAC).map_err(err)?;
             aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_BYTES_PER_SEC).map_err(err)?;
@@ -707,6 +827,11 @@ impl Recorder {
             gate: Mutex::new(EncoderGate::default()),
             skipped: AtomicU64::new(0),
             failure: Mutex::new(None),
+            profile,
+            busy: Mutex::new(None),
+            last_written: Mutex::new(None),
+            video_hns: AtomicI64::new(0),
+            dead: AtomicBool::new(false),
         });
 
         let winrt_device: IDirect3DDevice = unsafe {
@@ -720,7 +845,7 @@ impl Recorder {
         // Each of these needs a newer Windows build; capture works without.
         // No border only once request_borderless_capture's access is granted.
         let _ = session.SetIsBorderRequired(false);
-        let _ = session.SetMinUpdateInterval(TimeSpan { Duration: FRAME_HNS });
+        let _ = session.SetMinUpdateInterval(TimeSpan { Duration: profile.frame_hns() });
         let _ = session.SetIsCursorCaptureEnabled(true);
 
         let (s, dev, pool_size) = (sink.clone(), Unsafe(winrt_device), Mutex::new(size));
@@ -740,13 +865,15 @@ impl Recorder {
         });
 
         log::info!(
-            "recording {} ({}x{} -> {}x{} @{FPS}, {} Mbps) to {}",
+            "recording {} ({}x{} -> {}x{} @{}, {:.1} Mbps, {} encoder) to {}",
             target.window.title,
             size.Width,
             size.Height,
             out_size.0,
             out_size.1,
-            VIDEO_BITRATE / 1_000_000,
+            profile.fps,
+            profile.bitrate as f64 / 1e6,
+            if cpu { "processor" } else { "graphics card" },
             path.display()
         );
         Ok(Self {
@@ -756,6 +883,7 @@ impl Recorder {
             audio_stop,
             audio,
             path: path.to_path_buf(),
+            hwnd: target.hwnd.0 as usize,
         })
     }
 
@@ -766,6 +894,43 @@ impl Recorder {
     /// Why the writer failed mid-recording, if it did.
     pub fn failure(&self) -> Option<String> {
         self.sink.failure.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Seconds of video written so far.
+    pub fn video_secs(&self) -> f64 {
+        self.sink.video_hns.load(Ordering::Relaxed) as f64 / HNS as f64
+    }
+
+    /// Why no more video is coming, if the recorder has stopped working: the
+    /// writer failed, a call into the encoder or GPU never returned, or frames
+    /// stopped arriving although the game window is up.
+    pub fn stopped_working(&self) -> Option<String> {
+        if let Some(f) = self.failure() {
+            return Some(f);
+        }
+        let busy = *self.sink.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if busy.is_some_and(|t| t.elapsed() > STUCK_AFTER) {
+            return Some("the video encoder stopped responding".into());
+        }
+        let last = *self.sink.last_written.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() > SILENT_AFTER) {
+            let hwnd = HWND(self.hwnd as *mut _);
+            // Minimised or closed: no frames is what to expect.
+            if unsafe { IsWindow(Some(hwnd)).as_bool() && !IsIconic(hwnd).as_bool() } {
+                return Some("no more video arrived".into());
+            }
+        }
+        None
+    }
+
+    /// Lets go of a recorder that stopped working, without waiting for it.
+    pub fn abandon(self) {
+        self.sink.dead.store(true, Ordering::Relaxed);
+        self.audio_stop.store(true, Ordering::Relaxed);
+        // Closing may never return either; the thread is then left behind.
+        std::thread::spawn(move || {
+            let _ = self.stop();
+        });
     }
 
     /// Wall-clock time of video time zero, once the first frame arrived.

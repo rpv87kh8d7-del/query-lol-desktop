@@ -100,6 +100,14 @@ pub struct AppState {
     pub aram_bench: Vec<AramBenchChampion>,
     pub auto_apply: bool,
     pub tts_enabled: bool,
+    pub cue_objectives: bool,
+    pub cue_recall: bool,
+    pub cue_wards: bool,
+    pub cue_items: bool,
+    pub cue_volume: u8,
+    /// "auto" | "gpu" | "cpu" (Windows).
+    pub video_encoder: String,
+    pub gpu_encoder_failed: bool,
     /// Record games to disk (macOS only; off until the user opts in, since
     /// it triggers the Screen Recording permission prompt).
     pub record_games: bool,
@@ -253,7 +261,8 @@ pub struct PostGamePlayer {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhaseStats {
     pub phase: String,
-    pub cs_per_min: f64,
+    /// None when the source has no creep scores.
+    pub cs_per_min: Option<f64>,
     pub gold_per_min: f64,
     pub kills: i64,
     pub deaths: i64,
@@ -291,6 +300,13 @@ impl Default for AppState {
             aram_bench: vec![],
             auto_apply: true,
             tts_enabled: false,
+            cue_objectives: true,
+            cue_recall: true,
+            cue_wards: true,
+            cue_items: true,
+            cue_volume: 100,
+            video_encoder: "auto".to_string(),
+            gpu_encoder_failed: false,
             record_games: false,
             match_found_notify: true,
             recording_supported: crate::recorder::SUPPORTED,
@@ -845,6 +861,8 @@ pub struct LiveGamePlayer {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LivePlayerStats {
+    #[serde(default)]
+    pub is_dead: bool,
     pub kills: i64,
     pub deaths: i64,
     pub assists: i64,

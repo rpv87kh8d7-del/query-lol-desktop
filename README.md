@@ -1,78 +1,54 @@
 # QueryLoL Desktop
 
-> **Fork** of [ishtartec/query-lol-desktop](https://github.com/ishtartec/query-lol-desktop) (forked from v0.28.0). Every change made in this fork is listed below; the rest of this README describes the app as a whole.
+> **Fork** of [ishtartec/query-lol-desktop](https://github.com/ishtartec/query-lol-desktop) (forked from v0.28.0). The changes are listed first; the rest of this README describes the app as a whole.
 
 ## Changes in this fork
 
-### Item sets
-- **Your own item sets are kept.** The original wrote its set with a request that replaces the account's whole item set list, so every apply deleted all the item sets you had made yourself. The fork reads the list first, replaces only its own set for that champion, and writes nothing if the read fails.
-- **One set per champion.** Each champion gets its own set with a stable ID, so sets for other champions stay. Sets written by earlier versions are recognised and replaced, not duplicated.
-- **Skill order in the title.** The set is named after the champion and the skill order, e.g. `QL: Ahri · Q > E > W · Q-E-W` (max order, then levels 1-3), so it shows in the in-game shop.
-- **Shown first in the shop.** The set is ranked above your other sets (priority, highest sort rank, first in the list).
-- **Richer blocks**, in this order:
-  - Starter items, with win and pick rate
-  - Boots, most played first, plus the other popular boots
-  - Core build, with win and pick rate
-  - **Vs this team**: once three or more enemies are picked in champ select, items against the enemy team (antiheal, magic resist, armor, anti-shield; the same analysis as the Threats panel, only items the champion actually builds, at most 6)
-  - Up to two alternative core builds, with win and pick rate
-  - Situational items from the champion's own item pool (top 8 by pick rate, at least 2 %)
-  - Consumables and wards
-- **Item sets for your champion pool.** A button in the lobby's Champion pool panel writes item sets for your 8 most played champions on that role ahead of time, in one write, so they are there even when the app is not running.
+Current version: **0.28.11**. The largest changes come first; see [Version history](#version-history) for what came when.
 
-### Rune pages
-- **Named after your champion**: `QL: Ahri`, or `QL: Ahri vs Sylas` when the runes were adjusted to your lane opponent.
-- **Your own rune page is no longer deleted.** The original deleted the first editable page on the account before writing its own. The fork replaces its own earlier page, does nothing to yours while a page slot is free, and only deletes one of yours when every slot is full.
+### New features
 
-### Reapply in champ select
-- **"Applied to client" is a button.** With auto-apply on, the green badge next to your champion now applies the runes, summoner spells and item set again when you click it, for example after changing a page in the client by mistake. It shows "Applying…" while it works and "Reapplied" when done. The app's own rune page and item set are replaced, never duplicated.
+1. **New post-game summary.** Your game at a glance (loadout, key stats, overall score 0-100), four score cards against your lane opponent (Combat, Farming & objectives, Vision, Survival), a scoreboard with icons and items, stats by game phase, and highlights.
+2. **Ranking 1st-10th with one MVP.** Each player is scored against what is normal for their role, then placed among all ten. Category scores, overall score, ranking and MVP come from [one model](src/postgameScore.ts). 50 is the middle of the lobby; a win adds 5.
+3. **Better item sets.** One set per champion, named with the skill order (`QL: Ahri · Q > E > W · Q-E-W`). Blocks: starter, boots, core, items against this enemy team, up to two alternative cores, situational items and consumables, with win and pick rates for the builds. One button writes sets for your 8 most played champions.
+4. **Recording that survives an encoder failure (Windows).** If the graphics card's encoder stops responding, recording starts over on the processor (720p, 30 fps) in the same game, and later games start there. Past 5 minutes the video is kept instead. You can pick the encoder in Settings.
+5. **Matchup tips.** Range, key cooldowns, crowd control and what to buy against your lane opponent, in champ select and on TAB.
+6. **More on the TAB overlay.** Skill to level next, your matchup note, goal progress and tips. Adjustable size and background.
+7. **Voice cue settings.** Separate switches for objectives, recall, wards and enemy items, plus volume and a test button.
+8. **Playstyle badges** for the other players in a live game, from their recent games. Positive ones only, as Riot's policy asks.
+9. **Smaller additions.** Rune pages named `QL: Ahri vs Sylas`, a button to reapply the build in champ select, version and build number in Settings, and a log file (`%APPDATA%\ia.ixen.query-lol-desktop\logs\querylol.log`).
 
-### In-game overlay (hold TAB)
-All of these are shown only while TAB is held; nothing pops up on its own.
-- **Skill per level.** Each row of the level plan shows the skill to level at that level, and the header shows the max order (`Q > E > W`). Without a level plan (e.g. ARAM) a one-row skill strip from your current level is shown instead.
-- **Your matchup note.** The note you wrote for this matchup in champ select, with the opponent's icon (up to two lines).
-- **Goal progress.** Your own stat now against your per-game goal, green when on track and red when not (deaths, CS/min, vision/min or kill participation; damage share is not in the live data).
-- **Nothing is cut off.** The overlay window resizes to its content, and the bottom corners use the window's real size (the original assumed 260 px, so part of the overlay ended up below the screen).
-- **Size and background.** Overlay size 80-130 % and card background 50-100 % in Settings, saved between sessions.
+### Fixes to the original
 
-### Voice cues and objective timers
-- **One voice cue at a time.** Every cue started its own speech process straight away, so two cues fired close together (e.g. "Recall ready" and a dragon timer) talked over each other. Cues now wait their turn and are spoken one after another. A cue that has waited more than 8 seconds is dropped, as it would be out of date; the same cue is never queued twice, and at most three wait at once.
-- **Any boots count as boots.** The "Recall ready" voice cue, the overlay's recall chip and the build strip asked for the exact recommended boots, so after buying other boots they kept telling you to go back for e.g. Sorcerer's Shoes. Any finished boots now count, and the build strip shows the boots you actually bought. Tier-3 boots and items that transform (Manamune → Muramana) also count as owned now.
-- **Elder only after Dragon Soul.** The timer called the next dragon "Elder" after four drakes in total, counting both teams. Elder only spawns once one team has four. It is now counted per team, and Elder is timed 6:00 after the soul drake or the last Elder (normal drakes stay at 5:00). If a drake's killer is unknown and it might have been the soul drake, it says "Dragon".
+- **Your own item sets and rune pages are kept.** Applying a build deleted all your item sets and your first rune page. Now only the app's own are replaced; a rune page of yours goes only when every slot is full.
+- **Voice cues.** They work in every game, not just the first after starting the app; they no longer talk over each other; any finished boots count; the ward cue needs a Control Ward in your inventory; and Elder is only announced after a Dragon Soul.
+- **Right player, right team.** The app could mix up the teams when the client was slow to report who you are, and show tips for someone else's lane.
+- **Recordings.** They keep their game info when saving hangs or the app closes, say so when they are incomplete, and no longer stop when the encoder skips frames. No yellow border on Windows 11.
+- **Speed and stability.** Requests have time limits and no longer block the app, OP.GG data is reused for 30 minutes, a slow answer is not taken for a closed client, and only one copy of the app runs at a time (Windows).
+- **Display.** The overlay is no longer cut off at the bottom, and Back from the post-game summary stays closed.
 
-### Post-game summary
-- **New layout with more stats.** The summary opens with your game at a glance: champion portrait with level, summoner spells and keystone, your six items and trinket, KDA, CS, damage share, kill participation, vision and gold (each with its per-minute or share figure), your goal result and an **overall score** next to Victory, a ring from 0 to 100 with your place ("3rd of 10"). It is your four category scores weighted by role, plus 5 for a win (50 is the middle of the lobby).
-- **Performance overview.** Four cards, Combat, Farming & objectives, Vision and Survival, each with a score from 0 to 100 and its stats as bars against your lane opponent (or the lobby average when there is no opponent in your role, e.g. ARAM), plus how many of them you won. Self-mitigated damage and damage taken are shown for context and count neither way.
-- **Scoreboard with icons.** Each row has the player's place, champion icon with level, all six item slots plus trinket, KDA with KDA ratio and kill participation, CS with CS/min, the bar metric (damage, gold or vision), gold and vision. Mistakes to review and your matchup note sit beside it.
-- **By game phase and highlights.** CS/min (against your lane opponent), gold/min and K/D/A for early, mid and late game, and highlights read from the stats (multikills, MVP, most damage, CS or vision, fewer deaths or less vision than your opponent). The damage profile, the role-average panel and the gold advantage graph follow below, the graph last.
-- **Back stays back.** Leaving the game summary with Back while the client was still on its post-game screen reopened the summary within a second. It now stays closed until the client leaves the post-game screen; the next game's summary opens as usual, and this game's summary can still be opened from match history.
+### Good to know
 
-### Recording (Windows)
-- **Recordings no longer stop after a few minutes.** Some hardware encoders silently skip frames. The original counted every skipped frame as still waiting in the encoder, and once six had piled up (a few minutes into a game) it held back every new frame, so the video stopped there with no error. The fork notices when the encoder has gone idle with frames still counted as waiting, writes them off and carries on.
-- **A recording always gets its game.** Saving a recording after the game waited, without a time limit, for Windows to finish writing the file; when the app was closed or updated in that window, the video was kept but without its game (shown as Interrupted or Practice, and not under the game's summary). The fork gives the whole stop at most 30 seconds (Windows' final write at most 20), then saves the game info with the file as written, which already plays without that last step, and when the app next starts it matches any interrupted recording to the game it recorded, from match history: champion, result, K/D/A and queue.
-- **No yellow border.** Windows draws a yellow frame around a window that is being captured. The original already asked for no border, but Windows ignores that until the app has requested "borderless" access, which it never did. The fork requests it once at startup. Works on Windows 11; on Windows 10 the border cannot be turned off.
-- **Log file.** The app now writes a log to `%APPDATA%\ia.ixen.query-lol-desktop\logs\querylol.log` (macOS: `~/Library/Application Support/ia.ixen.query-lol-desktop/logs`). Before, release builds had nowhere to write it. At the end of each recording it says how many frames were written, held back and skipped.
+- **Riot's rules.** Recall and ward cues, enemy spell timers, enemy item alerts and the in-game level plan can conflict with Riot's third-party policy. They are **on** here. Set `IN_GAME_ADVICE` to `false` in `src/App.tsx` to build without them.
+- **Updates.** The in-app update check is off, as it would install the original over this fork. The build needs no signing key.
+- **Tests.** `cd src-tauri && cargo test`
 
-### In-game advice switch
-The in-game features that can conflict with Riot's third-party rules (enemy summoner spell timers, enemy item-completion alerts, wave/recall/vision advice and their voice cues, live situational item advice, the in-game level plan with spike notices, enemy buff countdowns) sit behind one switch, `IN_GAME_ADVICE` in `src/App.tsx`. It is **on** in this fork. Riot does not allow apps to notify players of power spikes, tell them what to do from the game state, or track enemy cooldowns, so set it to `false` to build a version without them.
+### Version history
 
-### Matchup tips, playstyle badges and post-game ranking
-- **Matchup tips.** Concrete advice for your lane matchup: who outranges whom (attack range), the enemy ability with the longest early cooldown and when to trade around it, their ult's cooldown, whether they heal, shield, have hard CC, engage or burst, and what to buy against their damage type. In champ select a **Tips** button on the Lane plan card swaps the level plan for the tips; on TAB the first two show in the overlay.
-- **Tips are always for your own lane.** In the live game the app finds you by summoner id, then PUUID, then name, then the champion you locked in, and asks the client for your profile again if it gave no id or name. Once the game runs, the game's own data (which team the active player is on) corrects a wrong guess by swapping allies and enemies, which also fixes "Ally"/"Enemy" on objective events. If you still cannot be found, the overlay shows no level plan or matchup tips rather than tips for another player (it used to fall back to the first ally, which showed tips against your own ADC).
-- **Playstyle badges for other players.** In the live game, players get up to three positive badges from their recent Summoner's Rift games, judged against a bar for their main role: Farmer, Vision, Teamplayer, Aggressive, Damage dealer, Rich, Survivor. Only positive badges, as Riot's policy allows honouring players but not labels that could lead to negative preconceptions.
-- **Post-game ranking 1st-10th.** Every player in the game is ranked on how they played, next to their name on the scoreboard, and your own place shows at the top ("3rd of 10"). One model gives the ranking, the overall score, the category scores and the MVP badge (`src/postgameScore.ts`):
-  - Each stat is first divided by what is normal for the player's role, so a support's vision, a jungler's CS or an ADC's damage share is judged against its own role, not against the whole lobby.
-  - Each adjusted stat is then placed among all players in the game, capped so that one extreme value (a 20 KDA, a support's 90 vision score) cannot decide the ranking on its own.
-  - Combat: kill participation, damage share, damage per minute, and healing and shielding of allies (only when it helps). Farming & objectives: CS, gold and damage to objectives per minute. Vision: vision score, wards placed and wards cleared per minute. Survival: deaths per minute and damage taken per death. KDA is shown but not scored, so deaths count once; taking damage only counts per death.
-  - The overall score weights the categories by role (combat 40 % for everyone; supports 25 % vision and 30 % survival, laners 25 % farming) and adds 5 for a win. The ranking sorts on it, and 1st place is the MVP (one per game), so the badge, the ranking and the scores always agree.
-
-### Build and release
-- **Update check disabled.** The in-app updater points at the original's releases and would install its build over this one.
-- **No updater artifacts.** The build no longer needs the original's private signing key, so GitHub Actions builds the fork as is.
-- **Version and build in Settings.** The bottom of Settings shows the version and which GitHub build it is, e.g. `QueryLoL 0.28.7 · build 28 · a1b2c3d · 2026-12-20` (build number = the Actions run, then the commit and build date; a local build says "local build"). The log file starts with the same line.
-- **Version 0.28.7** (0.28.1 and up are this fork), so the fork's installer is told apart from the original's 0.28.0.
-- **Unit tests** for the item set, rune page, playstyle badge, recording back-pressure and end-of-game item, voice cue queue and live-game identity logic (`cd src-tauri && cargo test item_set`, `cargo test badges`, `cargo test gate`, `cargo test eog_item`, `cargo test tts` and `cargo test find_local`).
-
-Armor and magic resist rune shards against the lane opponent were considered and left out: those shards were removed from the game in patch 14.2.
+| Version | Changes |
+|---|---|
+| **0.28.11** | Recording on the processor with automatic switch, one copy at a time, voice cue settings, damage taken and wards on the scoreboard, GitHub Actions on Node 24 |
+| **0.28.10** | Phases and gold from the match's own timeline, also for past games; ranking adjusted; more highlights |
+| **0.28.9** | Ward cue only with a Control Ward in your inventory |
+| **0.28.8** | Voice cues reset between games; time limits, no blocking requests, OP.GG cache |
+| **0.28.7** | Finds you and your team reliably; tips only for your own lane |
+| **0.28.6** | "Applied to client" is a reapply button |
+| **0.28.5** | New role-adjusted ranking; 1st place is the MVP; objective damage and ally healing count |
+| **0.28.4** | One voice cue at a time |
+| **0.28.3** | New post-game summary |
+| **0.28.2** | Version and build number in Settings |
+| **0.28.1** | First fork version: item sets, rune pages, overlay additions, matchup tips, badges, ranking, recording fixes, log file |
+| 0.28.0 | The original this fork is based on |
 
 ---
 
@@ -206,7 +182,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Uses macOS `say` (Samantha voice) or Windows SAPI (en-US). Toggle from the settings menu. Currently speaks:
   - *"Caitlyn completed Wit's End"* when an enemy buys a ≥2500g item (60s cooldown per item)
   - *"Recall ready, Lost Chapter"* when you can afford a key item (90s cooldown)
-  - *"Place wards"* every 3 minutes if your vision score is <50% of target
+  - *"Place your control ward"* at most every 3 minutes, if your vision score is <50% of target and you have a Control Ward in your inventory
   - *"Drake spawning in 30 seconds"* — once per spawn instance for Drake / Voidgrubs / Herald / Baron
 - **In-game overlay** — hold TAB to show a compact overlay with all the above plus lane gold diffs, objective timers, and a **5-level plan preview** (current level + next 4 with actions, advantage, and spike warnings). Borderless windowed mode, configurable position
 - **Player profiles** — click any player to view their match history in an overlay

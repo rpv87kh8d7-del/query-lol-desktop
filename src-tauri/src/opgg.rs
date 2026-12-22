@@ -2,12 +2,94 @@ use crate::models::*;
 use log::{info, warn};
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const OPGG_API_BASE: &str = "https://lol-api-champion.op.gg/api";
 
-fn http_client() -> reqwest::Client {
-    reqwest::Client::new()
+/// One client for the whole run: building one per request set up TLS again and
+/// threw the open connection away each time. Bounded, so a dead connection
+/// cannot hold up champ select.
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+/// OP.GG's numbers move daily at most, but champ select asks for the same tier
+/// list and champion pages on every pick and ban.
+const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const CACHE_MAX: usize = 80;
+
+/// Response bodies by URL. Only bodies that parsed are stored.
+#[derive(Default)]
+struct BodyCache {
+    entries: HashMap<String, (Instant, Arc<str>)>,
+}
+
+impl BodyCache {
+    fn get(&self, url: &str, now: Instant) -> Option<Arc<str>> {
+        self.entries.get(url)
+            .filter(|(at, _)| now.duration_since(*at) < CACHE_TTL)
+            .map(|(_, body)| body.clone())
+    }
+
+    fn put(&mut self, url: &str, body: &str, now: Instant) {
+        self.entries.retain(|_, (at, _)| now.duration_since(*at) < CACHE_TTL);
+        if self.entries.len() >= CACHE_MAX && !self.entries.contains_key(url) {
+            if let Some(oldest) = self.entries.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(url.to_string(), (now, Arc::from(body)));
+    }
+}
+
+fn cache() -> std::sync::MutexGuard<'static, BodyCache> {
+    static CACHE: OnceLock<Mutex<BodyCache>> = OnceLock::new();
+    CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn cached(url: &str) -> Option<Arc<str>> {
+    cache().get(url, Instant::now())
+}
+
+fn remember(url: &str, body: &str) {
+    cache().put(url, body, Instant::now());
+}
+
+/// One GET, no retries. Non-2xx is an error.
+async fn fetch_body(url: &str) -> Result<String, String> {
+    let resp = http_client()
+        .get(url)
+        .header("User-Agent", "QueryLoLDesktop/0.1")
+        .send()
+        .await
+        .map_err(|e| format!("HTTP request failed: {}", e))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| format!("body read failed: {}", e))?;
+    if !status.is_success() {
+        return Err(format!("HTTP {} — body: {}", status.as_u16(), body_snippet(&text, 200)));
+    }
+    Ok(text)
+}
+
+/// A ranked champion page, for the callers that only want a detail from it
+/// (counters, game lengths) and can do without on failure.
+async fn fetch_champion_page(region: &str, champion_id: i64, position: &str) -> Result<OpggResponse, String> {
+    let url = format!("{}/{}/champions/ranked/{}/{}", OPGG_API_BASE, region, champion_id, position);
+    if let Some(body) = cached(&url) {
+        return serde_json::from_str(&body).map_err(|e| format!("Parse: {}", e));
+    }
+    let body = fetch_body(&url).await?;
+    let data = serde_json::from_str(&body).map_err(|e| format!("Parse: {}", e))?;
+    remember(&url, &body);
+    Ok(data)
 }
 
 /// A parse failure that should NOT be retried — the body is well-formed enough
@@ -23,24 +105,20 @@ struct ParseError(String);
 /// generic reqwest `.json()` error ("error decoding response body") hid this.
 async fn fetch_json_with_retry<T: DeserializeOwned>(url: &str) -> Result<T, String> {
     const MAX_ATTEMPTS: u32 = 3;
+    if let Some(v) = cached(url).and_then(|body| serde_json::from_str::<T>(&body).ok()) {
+        return Ok(v);
+    }
     let backoffs_ms = [600u64, 1500, 3000];
     let mut last_err = String::new();
     for attempt in 0..MAX_ATTEMPTS {
         // Outer Result = transient error (retry); inner Err(ParseError) = terminal.
         let res: Result<Result<T, ParseError>, String> = async {
-            let resp = http_client()
-                .get(url)
-                .header("User-Agent", "QueryLoLDesktop/0.1")
-                .send()
-                .await
-                .map_err(|e| format!("HTTP request failed: {}", e))?;
-            let status = resp.status();
-            let text = resp.text().await.map_err(|e| format!("body read failed: {}", e))?;
-            if !status.is_success() {
-                return Err(format!("HTTP {} — body: {}", status.as_u16(), body_snippet(&text, 200)));
-            }
+            let text = fetch_body(url).await?;
             match serde_json::from_str::<T>(&text) {
-                Ok(v) => Ok(Ok(v)),
+                Ok(v) => {
+                    remember(url, &text);
+                    Ok(Ok(v))
+                }
                 Err(e) => Ok(Err(ParseError(format!(
                     "parse failed at line {} col {}: {} — near: {}",
                     e.line(), e.column(), e, snippet_around(&text, e.line(), e.column())
@@ -137,26 +215,18 @@ fn parse_tier_list(body: &str) -> Result<OpggTierListResponse, String> {
 /// per-champion lenient parsing. Shared by all tier-list consumers.
 async fn fetch_tier_list_response(url: &str) -> Result<OpggTierListResponse, String> {
     const MAX_ATTEMPTS: u32 = 3;
+    if let Some(parsed) = cached(url).and_then(|body| parse_tier_list(&body).ok()) {
+        return Ok(parsed);
+    }
+    info!("Fetching tier list from OP.GG: {}", url);
     let backoffs_ms = [600u64, 1500, 3000];
     let mut last_err = String::new();
     for attempt in 0..MAX_ATTEMPTS {
-        let body: Result<String, String> = async {
-            let resp = http_client()
-                .get(url)
-                .header("User-Agent", "QueryLoLDesktop/0.1")
-                .send()
-                .await
-                .map_err(|e| format!("HTTP request failed: {}", e))?;
-            let status = resp.status();
-            let text = resp.text().await.map_err(|e| format!("body read failed: {}", e))?;
-            if !status.is_success() {
-                return Err(format!("HTTP {} — body: {}", status.as_u16(), body_snippet(&text, 200)));
-            }
-            Ok(text)
-        }
-        .await;
-
-        match body.and_then(|t| parse_tier_list(&t)) {
+        let parsed = match fetch_body(url).await {
+            Ok(body) => parse_tier_list(&body).inspect(|_| remember(url, &body)),
+            Err(e) => Err(e),
+        };
+        match parsed {
             Ok(parsed) => {
                 if attempt > 0 {
                     info!("OP.GG tier list parsed on attempt {} for {}", attempt + 1, url);
@@ -527,20 +597,7 @@ pub async fn fetch_counters(
     champion_id: i64,
     position: &str,
 ) -> Result<HashMap<i64, f64>, String> {
-    let url = format!(
-        "{}/{}/champions/ranked/{}/{}",
-        OPGG_API_BASE, region, champion_id, position
-    );
-
-    let data: OpggResponse = http_client()
-        .get(&url)
-        .header("User-Agent", "QueryLoLDesktop/0.1")
-        .send()
-        .await
-        .map_err(|e| format!("HTTP: {}", e))?
-        .json()
-        .await
-        .map_err(|e| format!("Parse: {}", e))?;
+    let data = fetch_champion_page(region, champion_id, position).await?;
 
     let mut counters = HashMap::new();
     for c in &data.data.counters {
@@ -557,12 +614,7 @@ pub async fn fetch_game_lengths(
     champion_id: i64,
     position: &str,
 ) -> Result<Vec<OpggGameLength>, String> {
-    let url = format!("{}/{}/champions/ranked/{}/{}", OPGG_API_BASE, region, champion_id, position);
-    let data: OpggResponse = http_client()
-        .get(&url)
-        .header("User-Agent", "QueryLoLDesktop/0.1")
-        .send().await.map_err(|e| format!("HTTP: {}", e))?
-        .json().await.map_err(|e| format!("Parse: {}", e))?;
+    let data = fetch_champion_page(region, champion_id, position).await?;
     Ok(data.data.game_lengths)
 }
 
@@ -670,8 +722,6 @@ pub async fn fetch_tier_list(
     always_include: &std::collections::HashSet<i64>,
 ) -> Result<Vec<(i64, f64, i64)>, String> {
     let url = format!("{}/{}/champions/ranked", OPGG_API_BASE, region);
-    info!("Fetching tier list from OP.GG: {}", url);
-
     let data = fetch_tier_list_response(&url).await?;
 
     let mut results = vec![];
@@ -855,4 +905,32 @@ pub async fn recommend_picks(
     recommendations.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     recommendations.truncate(12);
     Ok(recommendations)
+}
+
+#[cfg(test)]
+mod body_cache_tests {
+    use super::*;
+
+    #[test]
+    fn a_body_is_reused_until_it_expires() {
+        let t = Instant::now();
+        let mut c = BodyCache::default();
+        c.put("a", "1", t);
+        assert_eq!(c.get("a", t + CACHE_TTL / 2).as_deref(), Some("1"));
+        assert_eq!(c.get("a", t + CACHE_TTL), None);
+        assert_eq!(c.get("b", t), None);
+    }
+
+    #[test]
+    fn the_oldest_goes_when_full() {
+        let t = Instant::now();
+        let mut c = BodyCache::default();
+        for i in 0..=CACHE_MAX {
+            c.put(&i.to_string(), "x", t + Duration::from_millis(i as u64));
+        }
+        let now = t + Duration::from_secs(1);
+        assert_eq!(c.entries.len(), CACHE_MAX);
+        assert!(c.get("0", now).is_none());
+        assert!(c.get(&CACHE_MAX.to_string(), now).is_some());
+    }
 }

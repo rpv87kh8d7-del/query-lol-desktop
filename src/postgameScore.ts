@@ -7,10 +7,12 @@
 // 2. Each adjusted stat is placed among all players in the game: a z-score,
 //    capped at ±2.5 so one extreme value cannot decide everything, then turned
 //    into 0..1 on the normal curve (0.5 = the middle of the lobby).
-// 3. A category score is the average place of its stats, × 100.
+// 3. A category score is the (weighted) average place of its stats, × 100.
 // 4. The overall score is the categories weighted by role, plus a small bonus
 //    for winning. The ranking sorts on it, and 1st place is the MVP.
 //
+// Damage counts once, as a share of the team's: per minute it is nearly the
+// same number, and counting both drowned out kill participation.
 // Deaths count once (Survival); KDA is shown but not scored, as it already
 // contains deaths. Taking damage is only rewarded per death (soaking a lot
 // without dying), not on its own.
@@ -43,6 +45,11 @@ export function normalizeRoleKey(position: string): RoleKey | null {
 // cover, relative to the role that does most of it. Rough estimates:
 // damage to objectives (turrets, dragons, Baron, Herald, Grubs) is led by the
 // jungler, healing and shielding allies by the support.
+// Damage share a role is scored against. As above, except supports: 0.40 fits
+// enchanters, and put a mage support's ordinary damage level with a carry's best.
+const damageRole = (r: RoleKey) => (r === "UTILITY" ? 0.6 : ROLE_MULTIPLIERS[r].dmg_share);
+// Wards cleared: junglers and supports carry the sweepers.
+const WARDS_CLEARED_ROLE: Record<RoleKey, number> = { TOP: 0.7, JUNGLE: 1.2, MIDDLE: 0.7, BOTTOM: 0.7, UTILITY: 2 };
 const OBJECTIVE_ROLE: Record<RoleKey, number> = { TOP: 0.35, JUNGLE: 1, MIDDLE: 0.3, BOTTOM: 0.4, UTILITY: 0.1 };
 const HEAL_SHIELD_ROLE: Record<RoleKey, number> = { TOP: 0.15, JUNGLE: 0.15, MIDDLE: 0.15, BOTTOM: 0.1, UTILITY: 1 };
 
@@ -75,21 +82,23 @@ interface ScoredStat {
   /** The role's normal level for this stat (1 = average). */
   role?: (r: RoleKey) => number;
   lower?: boolean;
+  /** Share of its category, default 1. Vision score already holds the wards
+   *  placed and cleared, so it counts more than either. */
+  weight?: number;
   /** Only counts when it helps: a place at or below the middle is left out. */
   bonus?: boolean;
 }
 
 const SCORED: ScoredStat[] = [
   { cat: "combat", get: p => p.kill_participation, role: r => ROLE_MULTIPLIERS[r].kp },
-  { cat: "combat", get: p => p.damage_share, role: r => ROLE_MULTIPLIERS[r].dmg_share },
-  { cat: "combat", get: (p, m) => p.total_damage / m, role: r => ROLE_MULTIPLIERS[r].dmg_share },
+  { cat: "combat", get: p => p.damage_share, role: damageRole },
   { cat: "combat", get: (p, m) => (p.heal_shield ?? 0) / m, role: r => HEAL_SHIELD_ROLE[r], bonus: true },
   { cat: "farming", get: (p, m) => p.cs / m, role: r => ROLE_MULTIPLIERS[r].cs_min },
   { cat: "farming", get: (p, m) => p.gold_earned / m, role: r => ROLE_MULTIPLIERS[r].gold_min },
   { cat: "farming", get: (p, m) => (p.objective_damage ?? 0) / m, role: r => OBJECTIVE_ROLE[r] },
-  { cat: "vision", get: (p, m) => p.vision_score / m, role: r => ROLE_MULTIPLIERS[r].vision_min },
+  { cat: "vision", weight: 3, get: (p, m) => p.vision_score / m, role: r => ROLE_MULTIPLIERS[r].vision_min },
   { cat: "vision", get: (p, m) => p.wards_placed / m, role: r => ROLE_MULTIPLIERS[r].vision_min },
-  { cat: "vision", get: (p, m) => p.wards_killed / m, role: r => ROLE_MULTIPLIERS[r].vision_min },
+  { cat: "vision", get: (p, m) => p.wards_killed / m, role: r => WARDS_CLEARED_ROLE[r] },
   { cat: "survival", get: (p, m) => p.deaths / m, lower: true },
   { cat: "survival", get: p => p.damage_taken / Math.max(1, p.deaths) },
 ];
@@ -161,14 +170,15 @@ export function scorePostGame<P extends ScorePlayer>(
   const scored = all.map(({ p, team }, i) => {
     const cats = {} as Record<PgCat, number>;
     for (const cat of PG_CAT_ORDER) {
-      const vals: number[] = [];
+      let sum = 0, weights = 0;
       SCORED.forEach((st, si) => {
         if (st.cat !== cat) return;
         const v = places[si][i];
         if (st.bonus && v <= 0.5) return;
-        vals.push(v);
+        sum += v * (st.weight ?? 1);
+        weights += st.weight ?? 1;
       });
-      cats[cat] = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) * 100 : 50;
+      cats[cat] = weights ? (sum / weights) * 100 : 50;
     }
     const w = CAT_WEIGHTS[roles[i] ?? "NONE"];
     let overall = PG_CAT_ORDER.reduce((s, c) => s + w[c] * cats[c], 0);

@@ -219,7 +219,7 @@ mod imp {
     impl Recorder {
         /// Starts recording the largest on-screen window whose
         /// "app - title" contains `query` (case-insensitive).
-        pub fn start(query: &str, path: &Path) -> Result<Self, String> {
+        pub fn start(query: &str, path: &Path, _cpu: bool) -> Result<Self, String> {
             init_cg();
             let q = query.to_lowercase();
             let target = list_windows()?
@@ -331,6 +331,19 @@ mod imp {
             self.sink.failure.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
 
+        pub fn video_secs(&self) -> f64 {
+            *self.sink.last_secs.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// Only the Windows recorder watches for this.
+        pub fn stopped_working(&self) -> Option<String> {
+            None
+        }
+
+        pub fn abandon(self) {
+            let _ = self.stop();
+        }
+
         /// Wall-clock time of video time zero, once the first frame arrived.
         pub fn video_epoch(&self) -> Option<std::time::Instant> {
             *self.sink.first_at.lock().unwrap_or_else(|e| e.into_inner())
@@ -373,7 +386,7 @@ mod imp {
                 println!("{} - {} ({}x{})", w.app_name, w.title, w.width, w.height);
             }
             let path = std::env::temp_dir().join("querylol-recorder-test.mp4");
-            let rec = Recorder::start(&query, &path).unwrap();
+            let rec = Recorder::start(&query, &path, false).unwrap();
             // RECORD_ABORT_AFTER=N: die without stopping, to check that the
             // fragmented file survives a crash.
             if let Some(n) = std::env::var("RECORD_ABORT_AFTER").ok().and_then(|v| v.parse().ok()) {
@@ -478,7 +491,7 @@ mod imp {
     }
 
     impl Recorder {
-        pub fn start(_query: &str, _path: &Path) -> Result<Self, String> {
+        pub fn start(_query: &str, _path: &Path, _cpu: bool) -> Result<Self, String> {
             Err("recording is only implemented on macOS".into())
         }
         pub fn stop(self) -> Result<RecordingResult, String> {
@@ -490,6 +503,13 @@ mod imp {
         pub fn failure(&self) -> Option<String> {
             None
         }
+        pub fn video_secs(&self) -> f64 {
+            0.0
+        }
+        pub fn stopped_working(&self) -> Option<String> {
+            None
+        }
+        pub fn abandon(self) {}
         pub fn path(&self) -> &Path {
             Path::new("")
         }
@@ -559,6 +579,40 @@ pub struct Session {
     recorder: Recorder,
     created_at: i64,
     offset_secs: Option<f64>,
+    /// Encoding on the processor rather than the graphics card.
+    cpu: bool,
+}
+
+/// The "Video encoder" setting, with what is known about this PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoder {
+    /// The graphics card until it fails, then the processor.
+    Auto { gpu_failed: bool },
+    Gpu,
+    Cpu,
+}
+
+impl Encoder {
+    pub fn from_setting(setting: &str, gpu_failed: bool) -> Self {
+        match setting {
+            "gpu" => Encoder::Gpu,
+            "cpu" => Encoder::Cpu,
+            _ => Encoder::Auto { gpu_failed },
+        }
+    }
+    fn on_cpu(self) -> bool {
+        matches!(self, Encoder::Cpu | Encoder::Auto { gpu_failed: true })
+    }
+}
+
+/// A recording that stops before this much video is thrown away and started
+/// over on the processor. Past it, the video is worth more than the rest of
+/// the game: it is kept, and the next game starts on the processor.
+const RESTART_WITHIN_SECS: f64 = 300.0;
+
+/// Whether to start over on the processor now.
+fn restart_on_cpu(encoder: Encoder, on_cpu: bool, video_secs: f64) -> bool {
+    matches!(encoder, Encoder::Auto { .. }) && !on_cpu && video_secs < RESTART_WITHIN_SECS
 }
 
 #[derive(Default)]
@@ -617,13 +671,30 @@ pub fn recordings_dir(app: &tauri::AppHandle) -> PathBuf {
 /// then fixes the clock offset from the first poll that reports a game time.
 /// `clock` is that poll's game time and the instant it returned, so the
 /// offset does not depend on how stale the poll is by now.
-pub fn tick(rec: &SharedRecorder, app: &tauri::AppHandle, clock: Option<(f64, std::time::Instant)>) {
+///
+/// Returns true when the graphics card's encoder has failed, which the caller
+/// remembers for the next game.
+pub fn tick(rec: &SharedRecorder, app: &tauri::AppHandle, clock: Option<(f64, std::time::Instant)>, encoder: Encoder) -> bool {
     let mut st = rec.lock().unwrap_or_else(|e| e.into_inner());
-    if st.session.is_none() && !st.gave_up {
-        try_start(&mut st, app);
+    let mut gpu_failed = false;
+    let failure = st.session.as_ref().and_then(|s| s.recorder.stopped_working().map(|why| (why, s.cpu, s.recorder.video_secs())));
+    if let Some((why, on_cpu, secs)) = failure {
+        gpu_failed = !on_cpu;
+        if restart_on_cpu(encoder, on_cpu, secs) {
+            log::warn!("recording: {why} after {secs:.0} s of video; starting over on the processor");
+            if let Some(s) = st.session.take() {
+                let path = s.recorder.path().to_path_buf();
+                s.recorder.abandon();
+                discard(&path);
+            }
+            try_start(&mut st, app, true);
+        }
     }
-    let Some(s) = st.session.as_mut() else { return };
-    let (Some((game_time, polled_at)), Some(epoch)) = (clock, s.recorder.video_epoch()) else { return };
+    if st.session.is_none() && !st.gave_up {
+        try_start(&mut st, app, encoder.on_cpu());
+    }
+    let Some(s) = st.session.as_mut() else { return gpu_failed };
+    let (Some((game_time, polled_at)), Some(epoch)) = (clock, s.recorder.video_epoch()) else { return gpu_failed };
     // During the loading screen the Live Client API already answers, with a
     // game time stuck just above zero. Taking that as the clock put the
     // offset at 0.02 s in a game whose video starts 58.9 s before 0:00,
@@ -637,11 +708,20 @@ pub fn tick(rec: &SharedRecorder, app: &tauri::AppHandle, clock: Option<(f64, st
         s.offset_secs = Some(video_t - game_time);
         log::info!("recording offset: video = game + {:.2}s", video_t - game_time);
     }
+    gpu_failed
+}
+
+/// Deletes a video that was started over. The stuck encoder may still hold it
+/// open; then it is marked, and deleted at the next start of the app.
+fn discard(video: &Path) {
+    if std::fs::remove_file(video).is_err() && video.exists() {
+        let _ = std::fs::write(video.with_extension("discard"), b"");
+    }
 }
 
 /// One start attempt. Hard failures (permission, disk) give up for the rest
 /// of the game; a missing window is retried until `WINDOW_GRACE_SECS`.
-fn try_start(st: &mut RecorderState, app: &tauri::AppHandle) {
+fn try_start(st: &mut RecorderState, app: &tauri::AppHandle, cpu: bool) {
     let give_up = |st: &mut RecorderState, why: String| {
         log::warn!("recording: not recording this game: {why}");
         st.status = RecordingStatus { active: false, error: Some(why) };
@@ -662,9 +742,9 @@ fn try_start(st: &mut RecorderState, app: &tauri::AppHandle) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    match Recorder::start(DEFAULT_WINDOW_QUERY, &dir.join(format!("game-{stamp}.mp4"))) {
+    match Recorder::start(DEFAULT_WINDOW_QUERY, &dir.join(format!("game-{stamp}.mp4")), cpu) {
         Ok(recorder) => {
-            st.session = Some(Session { recorder, created_at: stamp, offset_secs: None });
+            st.session = Some(Session { recorder, created_at: stamp, offset_secs: None, cpu });
             st.status = RecordingStatus { active: true, error: None };
             st.waiting_since = None;
         }
@@ -717,23 +797,22 @@ enum Stopped {
 /// How long the game info waits for the recorder to stop. On Windows the
 /// stop has been seen not to return at all, which left every recording
 /// without its game (and, until the app restarted, out of the list).
-#[cfg_attr(not(windows), allow(dead_code))]
 const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(windows)]
-fn stop_recorder(recorder: Recorder) -> Stopped {
+fn stop_recorder(recorder: Recorder, timeout: std::time::Duration) -> Stopped {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(recorder.stop());
     });
-    match rx.recv_timeout(STOP_TIMEOUT) {
+    match rx.recv_timeout(timeout) {
         Ok(result) => Stopped::Done(result),
         Err(_) => Stopped::TimedOut,
     }
 }
 
 #[cfg(not(windows))]
-fn stop_recorder(recorder: Recorder) -> Stopped {
+fn stop_recorder(recorder: Recorder, _timeout: std::time::Duration) -> Stopped {
     Stopped::Done(recorder.stop())
 }
 
@@ -741,16 +820,24 @@ pub fn finish(rec: &SharedRecorder, game: GameInfo) -> Option<RecordingResult> {
     let session = rec.lock().unwrap_or_else(|e| e.into_inner()).session.take()?;
     let path = session.recorder.path().to_path_buf();
     let failure = session.recorder.failure();
-    let stopped = match stop_recorder(session.recorder) {
+    let video_secs = session.recorder.video_secs();
+    let stuck = session.recorder.stopped_working();
+    // Known to be stuck: waiting would only delay the game info.
+    let timeout = if stuck.is_some() { std::time::Duration::from_secs(2) } else { STOP_TIMEOUT };
+    let stopped = match stop_recorder(session.recorder, timeout) {
         Stopped::Done(result) => result,
         Stopped::TimedOut => {
-            log::warn!("recording: stop did not finish in {} s; saving the file as written", STOP_TIMEOUT.as_secs());
+            log::warn!("recording: stop did not finish in {} s; saving the file as written", timeout.as_secs());
             Err(String::new())
         }
     };
     let timed_out = matches!(&stopped, Err(e) if e.is_empty());
     let error = match (&stopped, failure) {
         (_, Some(f)) => Some(format!("Recording failed mid-game ({f})")),
+        _ if stuck.is_some() => Some(format!(
+            "The {} stopped encoding {}:{:02} into the video",
+            if session.cpu { "processor" } else { "graphics card" }, video_secs as i64 / 60, video_secs as i64 % 60
+        )),
         (Err(_), None) if timed_out => None,
         (Err(e), None) => Some(format!("Recording failed: {e}")),
         _ => None,
@@ -766,10 +853,10 @@ pub fn finish(rec: &SharedRecorder, game: GameInfo) -> Option<RecordingResult> {
         // Fragments written before the failure still play: keep them.
         Err(_) if std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) => RecordingResult {
             // The file may still be held open by a stop that never returned:
-            // then its length is the time since the recording started.
+            // then its length is what was handed to the encoder.
             duration_secs: media_duration(&path)
                 .filter(|d| *d > 0.0)
-                .unwrap_or_else(|| (now_secs() - session.created_at).max(0) as f64),
+                .unwrap_or(if video_secs > 0.0 { video_secs } else { (now_secs() - session.created_at).max(0) as f64 }),
             bytes: std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0),
             path,
         },
@@ -953,6 +1040,12 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
 /// any recording begins.
 pub fn recover_orphans(dir: &Path) {
     for video in videos(dir) {
+        let mark = video.with_extension("discard");
+        if mark.exists() && std::fs::remove_file(&video).is_ok() {
+            let _ = std::fs::remove_file(mark);
+        }
+    }
+    for video in videos(dir) {
         if video.with_extension("json").exists() {
             continue;
         }
@@ -1091,6 +1184,28 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["1.json", "1.mp4", "3.json", "3.mp4", "4.json", "4.mp4"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_processor_takes_over_only_when_it_helps() {
+        let auto = Encoder::from_setting("auto", false);
+        assert!(!auto.on_cpu() && Encoder::from_setting("auto", true).on_cpu() && Encoder::from_setting("cpu", false).on_cpu());
+        assert!(!Encoder::from_setting("gpu", true).on_cpu());
+        assert!(restart_on_cpu(auto, false, 45.0));
+        assert!(!restart_on_cpu(auto, false, 1200.0)); // keep a long video
+        assert!(!restart_on_cpu(auto, true, 45.0)); // already there
+        assert!(!restart_on_cpu(Encoder::Gpu, false, 45.0)); // the user chose
+    }
+
+    #[test]
+    fn discarded_videos_are_deleted_at_startup() {
+        let dir = std::env::temp_dir().join(format!("querylol-discard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["game-1.mp4", "game-1.discard"] { std::fs::write(dir.join(f), b"x").unwrap(); }
+        recover_orphans(&dir);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

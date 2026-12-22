@@ -28,27 +28,27 @@ const MACOS_VOICE: &str = "Samantha";
 /// The waiting cues, in order. Kept apart from the worker so it can be tested.
 #[derive(Default)]
 struct CueQueue {
-    items: VecDeque<(String, Instant)>,
+    items: VecDeque<(String, u8, Instant)>,
 }
 
 impl CueQueue {
     /// Queues a cue. Returns false when the same text is already waiting.
-    fn push(&mut self, text: String, now: Instant) -> bool {
-        if self.items.iter().any(|(t, _)| *t == text) {
+    fn push(&mut self, text: String, volume: u8, now: Instant) -> bool {
+        if self.items.iter().any(|(t, _, _)| *t == text) {
             return false;
         }
         while self.items.len() >= MAX_QUEUED {
             self.items.pop_front();
         }
-        self.items.push_back((text, now));
+        self.items.push_back((text, volume, now));
         true
     }
 
     /// The next cue still worth saying, dropping any that waited too long.
-    fn pop(&mut self, now: Instant) -> Option<String> {
-        while let Some((text, queued)) = self.items.pop_front() {
+    fn pop(&mut self, now: Instant) -> Option<(String, u8)> {
+        while let Some((text, volume, queued)) = self.items.pop_front() {
             if now.duration_since(queued) <= MAX_WAIT {
-                return Some(text);
+                return Some((text, volume));
             }
         }
         None
@@ -70,7 +70,7 @@ fn speaker() -> &'static Speaker {
         let _ = std::thread::Builder::new()
             .name("tts".into())
             .spawn(move || loop {
-                let text = {
+                let (text, volume) = {
                     let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
                     loop {
                         if let Some(t) = q.pop(Instant::now()) {
@@ -79,16 +79,17 @@ fn speaker() -> &'static Speaker {
                         q = s.ready.wait(q).unwrap_or_else(|e| e.into_inner());
                     }
                 };
-                speak_now(&text);
+                speak_now(&text, volume);
             });
         s
     })
 }
 
-/// Queues a cue to be spoken after any cue that is already playing.
-pub fn speak(text: &str) {
+/// Queues a cue to be spoken, at `volume` 0-100, after any cue that is
+/// already playing.
+pub fn speak(text: &str, volume: u8) {
     let text = sanitize(text);
-    if text.is_empty() || !cfg!(any(target_os = "macos", target_os = "windows")) {
+    if text.is_empty() || volume == 0 || !cfg!(any(target_os = "macos", target_os = "windows")) {
         return;
     }
     let s = speaker();
@@ -96,7 +97,7 @@ pub fn speak(text: &str) {
         .queue
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push(text, Instant::now());
+        .push(text, volume.min(100), Instant::now());
     if queued {
         s.ready.notify_one();
     }
@@ -121,19 +122,19 @@ fn wait_for(child: std::io::Result<std::process::Child>) {
 }
 
 #[cfg(target_os = "macos")]
-fn speak_now(text: &str) {
+fn speak_now(text: &str, volume: u8) {
     use std::process::Command;
     let voice = std::env::var("QUERYLOL_TTS_VOICE").unwrap_or_else(|_| MACOS_VOICE.to_string());
     wait_for(
         Command::new("say")
             .args(["-v", &voice, "-r", "220"])
-            .arg(text)
+            .arg(format!("[[volm {:.2}]] {text}", volume as f32 / 100.0))
             .spawn(),
     );
 }
 
 #[cfg(target_os = "windows")]
-fn speak_now(text: &str) {
+fn speak_now(text: &str, volume: u8) {
     use std::process::Command;
     // Escape single quotes for PowerShell string literal
     let escaped = text.replace('\'', "''");
@@ -141,10 +142,10 @@ fn speak_now(text: &str) {
     let script = format!(
         "Add-Type -AssemblyName System.Speech; \
          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-         $s.Rate = 2; \
+         $s.Rate = 2; $s.Volume = {}; \
          try {{ $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female, [System.Speech.Synthesis.VoiceAge]::Adult, 0, (New-Object System.Globalization.CultureInfo 'en-US')) }} catch {{}}; \
          $s.Speak('{}')",
-        escaped
+        volume, escaped
     );
     // CREATE_NO_WINDOW (0x08000000): never create a console window for the
     // child process. Without this, launching powershell.exe briefly spawns a
@@ -162,7 +163,7 @@ fn speak_now(text: &str) {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn speak_now(_text: &str) {
+fn speak_now(_text: &str, _volume: u8) {
     // Unsupported platform — no-op
 }
 
@@ -182,10 +183,10 @@ mod tests {
     fn cues_come_out_one_at_a_time_in_order() {
         let now = Instant::now();
         let mut q = CueQueue::default();
-        assert!(q.push("Recall ready".into(), now));
-        assert!(q.push("Dragon spawning in 30 seconds".into(), now));
-        assert_eq!(q.pop(now).as_deref(), Some("Recall ready"));
-        assert_eq!(q.pop(now).as_deref(), Some("Dragon spawning in 30 seconds"));
+        assert!(q.push("Recall ready".into(), 100, now));
+        assert!(q.push("Dragon spawning in 30 seconds".into(), 100, now));
+        assert_eq!(q.pop(now).map(|c| c.0).as_deref(), Some("Recall ready"));
+        assert_eq!(q.pop(now).map(|c| c.0).as_deref(), Some("Dragon spawning in 30 seconds"));
         assert_eq!(q.pop(now), None);
     }
 
@@ -193,9 +194,9 @@ mod tests {
     fn same_cue_is_not_queued_twice() {
         let now = Instant::now();
         let mut q = CueQueue::default();
-        assert!(q.push("Place wards".into(), now));
-        assert!(!q.push("Place wards".into(), now));
-        assert_eq!(q.pop(now).as_deref(), Some("Place wards"));
+        assert!(q.push("Place wards".into(), 100, now));
+        assert!(!q.push("Place wards".into(), 100, now));
+        assert_eq!(q.pop(now).map(|c| c.0).as_deref(), Some("Place wards"));
         assert_eq!(q.pop(now), None);
     }
 
@@ -203,9 +204,9 @@ mod tests {
     fn stale_cues_are_dropped() {
         let start = Instant::now();
         let mut q = CueQueue::default();
-        q.push("Old".into(), start);
-        q.push("New".into(), start + MAX_WAIT);
-        assert_eq!(q.pop(start + MAX_WAIT + Duration::from_secs(1)).as_deref(), Some("New"));
+        q.push("Old".into(), 100, start);
+        q.push("New".into(), 100, start + MAX_WAIT);
+        assert_eq!(q.pop(start + MAX_WAIT + Duration::from_secs(1)).map(|c| c.0).as_deref(), Some("New"));
     }
 
     #[test]
@@ -213,8 +214,8 @@ mod tests {
         let now = Instant::now();
         let mut q = CueQueue::default();
         for t in ["a", "b", "c", "d"] {
-            q.push(t.into(), now);
+            q.push(t.into(), 100, now);
         }
-        assert_eq!(q.pop(now).as_deref(), Some("b"));
+        assert_eq!(q.pop(now).map(|c| c.0).as_deref(), Some("b"));
     }
 }
