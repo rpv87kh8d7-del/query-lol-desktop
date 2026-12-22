@@ -4,7 +4,7 @@
 
 ## Changes in this fork
 
-Current version: **0.28.15**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.28.16**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -12,16 +12,15 @@ Current version: **0.28.15**. The largest changes come first; see [Version histo
 2. **Ranking 1st-10th with one MVP.** Each player is scored against what is normal for their role, then placed among all ten. Category scores, overall score, ranking and MVP come from [one model](src/postgameScore.ts). 50 is the middle of the lobby; a win adds 5.
 3. **Better item sets.** One set per champion, named with the skill order (`QL: Ahri · Q > E > W · Q-E-W`). Blocks: starter, boots, core, items against this enemy team, up to two alternative cores, situational items and consumables, with win and pick rates for the builds. One button writes sets for your 8 most played champions.
 4. **Recording that survives an encoder failure (Windows).** If the graphics card's encoder stops responding, recording starts over on the processor (720p, 30 fps) in the same game, and later games start there. Past 5 minutes the video is kept instead. You can pick the encoder in Settings.
-5. **Matchup tips.** Range, key cooldowns, crowd control and what to buy against your lane opponent, in champ select and on TAB.
-6. **More on the TAB overlay.** Skill to level next, your matchup note, goal progress and tips. Adjustable size and background.
-7. **Voice cue settings.** Separate switches for objectives, recall, wards and enemy items, plus volume and a test button.
-8. **Playstyle badges** for the other players in a live game, from their recent games. Positive ones only, as Riot's policy asks.
-9. **Smaller additions.** Rune pages named `QL: Ahri vs Sylas`, a button to reapply the build in champ select, version and build number in Settings, and a log file (`%APPDATA%\ia.ixen.query-lol-desktop\logs\querylol.log`).
+5. **Matchup tips.** Range, key cooldowns, crowd control and what to buy against your lane opponent, in champ select.
+6. **More on the TAB overlay.** Skill order, your matchup note and goal progress. Adjustable size and background.
+7. **Voice cue settings.** Volume and a test button for the objective cues.
+8. **Smaller additions.** Rune pages named `QL: Ahri vs Sylas`, a button to reapply the build in champ select, version and build number in Settings, and a log file (`%APPDATA%\ia.ixen.query-lol-desktop\logs\querylol.log`).
 
 ### Fixes to the original
 
 - **Your own item sets and rune pages are kept.** Applying a build deleted all your item sets and your first rune page. Now only the app's own are replaced; a rune page of yours goes only when every slot is full.
-- **Voice cues.** They work in every game, not just the first after starting the app; they no longer talk over each other; any finished boots count; the ward cue needs a Control Ward in your inventory; and Elder is only announced after a Dragon Soul.
+- **Voice cues.** They work in every game, not just the first after starting the app; they no longer talk over each other; and Elder is only announced after a Dragon Soul.
 - **Right player, right team.** The app could mix up the teams when the client was slow to report who you are, and show tips for someone else's lane.
 - **Recordings.** They keep their game info when saving hangs or the app closes, say so when they are incomplete, and no longer stop when the encoder skips frames. No yellow border on Windows 11. Long recordings open at once: they are rewritten as plain MP4 after the game, without quality loss, where the player used to stay black while it read through the whole file.
 - **Speed and stability.** Requests have time limits and no longer block the app, OP.GG data is reused for 30 minutes, a slow answer is not taken for a closed client, and only one copy of the app runs at a time (Windows).
@@ -31,7 +30,7 @@ Current version: **0.28.15**. The largest changes come first; see [Version histo
 
 ### Good to know
 
-- **Riot's rules.** Recall and ward cues, enemy spell timers, enemy item alerts and the in-game level plan can conflict with Riot's third-party policy. They are **on** here. Set `IN_GAME_ADVICE` to `false` in `src/App.tsx` to build without them.
+- **Riot's rules.** Features that could break Riot's third-party policy are off and not shown anywhere: enemy spell and buff timers, enemy item alerts, recall, wave and ward advice, situational item advice, "buy next" prompts, the in-game level plan and tips, and badges and premade groups for other players. This is `IN_GAME_ADVICE` in `src/App.tsx`. The app is not approved or endorsed by Riot.
 - **Updates.** The in-app update check is off, as it would install the original over this fork. The build needs no signing key.
 - **Tests.** `cd src-tauri && cargo test`
 
@@ -39,6 +38,7 @@ Current version: **0.28.15**. The largest changes come first; see [Version histo
 
 | Version | Changes |
 |---|---|
+| **0.28.16** | Removed in-game features that could break Riot's rules |
 | **0.28.15** | Gold lead: full item prices in live games, real gold in recordings |
 | **0.28.14** | Picture and sound in step in converted recordings; those converted by 0.28.13 are repaired at the next start |
 | **0.28.13** | Long recordings play in the app: rewritten as plain MP4 after the game, existing ones at the next start |
@@ -164,33 +164,21 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 ### Live Game
 - **Team compositions** — blue vs red side with champion icons and summoner names, sorted by lane (top → jungle → mid → bot → support)
 - **Player ranks** — rank emblems and tier text for every player in the match
-- **Player labels** — positive badges only: OTP, Win Streak, High WR. Riot's policy rules out labels that cast a player in a negative light, so there are no loss-streak, tilted, first-time or smurf flags
 - **Ranked stats** — W/L record, win rate, and current win streak
 - **Champion proficiency** — games played, win rate, and KDA on the picked champion
 - **Real-time scoreboard** — live KDA, CS, level, and current items for all players (via Live Client Data API)
-- **Gold tracker** — team gold bar with total gold comparison (unspent + item value)
+- **Gold tracker** — value of the items each team holds
 - **Lane matchup gold diff** — per-position gold comparison between matched lane opponents
 - **Summoner spell display** — all 10 players show their summoner spells (Flash, Ignite, TP, etc.). Localized LoL clients supported via internal spell-key matching
-- **Spell cooldown tracker** — click enemy summoner spells to start countdown timers (Flash 5:00, TP 6:00, etc.), click again to cancel
-- **Power spike alerts** — "Enemy completed [item]" when enemies buy key items
-- **Real-time recommended build panel** — full build sequence (boots + 4 core items) with owned/next/future states, conic-gradient progress ring on the next item, gold-needed counter, and a "READY" pulse when affordable. The same strip is mirrored compactly in the overlay
-- **Threat-response suggestion** — after 8:00 game time, weighs each enemy's threat (KDA × level × gold-vs-baseline) and surfaces one situational defensive item per role (Maw, Force of Nature, Randuin's Omen, Mercury's Treads, Mortal Reminder…). All five branches — antiheal, magic resist, armor, tenacity, anti-shield — are scored by what share of the enemy team the threat represents and the strongest wins, so the advice tracks the game instead of always landing on the same item. Skips the suggestion when you already own coverage
-- **Penetration advisor** — reads the enemy team's *actual* resistances (champion base + level growth + the magic resist / armor on the items they are holding right now) and tells you exactly how much damage a penetration item would unlock: `Void Staff +23% dmg · 3 enemies stacking MR · avg MR 92 absorbs 48% of your damage`. The figure is arithmetic, not a guess — the `100/(100+R)` multiplier does not depend on ability ratios. Shown in the main window and as a badge on the overlay build strip
-- **Anti-shield hint** — separate from the threat item, because Serpent's Fang counters a mechanic rather than replacing a resistance. Fires when two or more enemies are actively enabling (shielding allies while building utility rather than damage, read from their live items)
+- **Recommended build panel** — the build (boots + 4 core items) with what you own ticked off. The same strip is on the overlay
 - **Build alternatives with WR labels** — top-3 alternative core paths (≥50 games), sorted by WR%, with item icons + game count. Hides the path that matches your current recommendation
-- **Objective timers** — Baron buff (3:00), Elder Dragon buff (2:30), and Dragon Soul tracking with countdown and team indicator
+- **Objective timers** — your team's Baron buff (3:00) and Elder Dragon buff (2:30), and Dragon Soul
 - **Objective spawn windows** — Drake / Voidgrubs / Herald / Baron next-spawn chips when ≤90s, urgent pulse at ≤30s, dashed border indicating the team that took the last instance. Season 2026 timings (Drake 5:00, Voidgrubs 8:00 single, Herald 15:00 single, Baron 20:00 with 6:00 respawn)
 - **Objective feed** — dragons, baron, herald, turrets, inhibitors, and multikills with timestamps
 - **Death timer prediction** — when an enemy dies, computes expected respawn from the official BRW table per level + post-15min time factor. Shows `💀 MID 28s` countdown until they're back
-- **Recall optimizer** — checks your current gold against the next reachable item from your build. Shows `1300g Lost Chapter` or pulses gold with `B Lost Chapter` when you can afford it
-- **Wave state advisor** — during lane phase, recommends an action based on your CS diff vs lane opponent: *Push prio · roam* / *Push wave* / *Hold wave* / *Last-hit safe* / *Freeze cerca torre*
-- **Vision target advisor** — compares your ward score against the Gold-elo benchmark for your role (SUP 1.5/min, JNG 0.9/min, others 0.6/min). Soft red warning when you're <70% of target
 - **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Uses macOS `say` (Samantha voice) or Windows SAPI (en-US). Toggle from the settings menu. Currently speaks:
-  - *"Caitlyn completed Wit's End"* when an enemy buys a ≥2500g item (60s cooldown per item)
-  - *"Recall ready, Lost Chapter"* when you can afford a key item (90s cooldown)
-  - *"Place your control ward"* at most every 3 minutes, if your vision score is <50% of target and you have a Control Ward in your inventory
   - *"Drake spawning in 30 seconds"* — once per spawn instance for Drake / Voidgrubs / Herald / Baron
-- **In-game overlay** — hold TAB to show a compact overlay with all the above plus lane gold diffs, objective timers, and a **5-level plan preview** (current level + next 4 with actions, advantage, and spike warnings). Borderless windowed mode, configurable position
+- **In-game overlay** — hold TAB to show a compact overlay with gold in items, lane gold diffs, your build and skill order, your matchup note and objective timers. Borderless windowed mode, configurable position
 - **Player profiles** — click any player to view their match history in an overlay
 
 ### Post-Game Analysis
@@ -334,11 +322,9 @@ pnpm tauri build
 4. **Auto-apply** — writes runes, summoner spells, and item sets directly to the League client via LCU endpoints.
 5. **Draft analysis** — as enemies are revealed, it calculates matchup win rates, power curves, damage composition, generates pick/ban recommendations, adaptive item suggestions, a game prediction, and an 18-level action plan against your lane opponent (combining interpolated power curves, per-champion spike levels, and ult-strength comparison).
 6. **Live game data** — during a match, polls the Live Client Data API (port 2999) every second for real-time KDA, CS, gold, items, ward score, and game events. Records snapshots every 30s for post-game phase analysis.
-7. **Live coaching engine** — heuristics derived from the polled data:
+7. **Live timers** — derived from the polled data:
    - **Death timer**: official BRW (base respawn wait) table by level × post-15min time factor for accurate countdowns.
-   - **Recall optimizer**: compares current gold against the next unowned item from your fetched OP.GG build.
-   - **Vision benchmarks**: ward-score comparisons against role-specific Gold-elo averages.
-8. **Voice cues** — `say` on macOS or Windows SAPI for time-critical audio alerts (enemy item completions, recall ready, objective spawns, vision reminders). Throttled with per-event cooldowns.
+8. **Voice cues** — `say` on macOS or Windows SAPI for objective spawns, once per spawn.
 9. **Overlay** — a second transparent window (hold TAB) shows compact live game info on top of the game (Windows borderless windowed).
 10. **Post-game analysis** — computes gold timeline, death impacts, per-phase stats, and elo comparison from collected snapshots.
 11. **Game recording** — when the game window appears, it is captured and hardware-encoded to MP4 next to a JSON file with the key moments, gold timeline and the offset between video time and game time, so every marker lands on the right frame.

@@ -22,9 +22,14 @@ const UPSTREAM_UPDATES = false;
  *  - the in-game level plan with your / enemy spike notices (champ select
  *    keeps it: that is before the game)
  *  - enemy Baron / Elder buff countdowns
+ *  - matchup tips on the overlay (champ select keeps them)
+ *  - the next item to buy and the gold missing for it: the build is a list
+ *    with what you own ticked off, and the skill order is not marked at your
+ *    level
+ *  - badges and premade groups for the other players of the game
  *  Objective spawn timers (public kill events), respawn timers (on the
  *  scoreboard), your own stats and the recommended build stay. */
-const IN_GAME_ADVICE = true;
+const IN_GAME_ADVICE = false;
 import { relaunch } from "@tauri-apps/plugin-process";
 import "./App.css";
 import "./champ-select.css";
@@ -2007,7 +2012,7 @@ function computeBuildSequence(
     let state: BuildSlotState;
     if (ownsOrUpgraded(s.id, ownedItems)) {
       state = "owned";
-    } else if (!nextAssigned) {
+    } else if (IN_GAME_ADVICE && !nextAssigned) {
       state = "next";
       nextAssigned = true;
     } else {
@@ -5152,6 +5157,7 @@ function ThreatsPanel({ enemies, pool }: { enemies: DraftPlayer[]; pool?: PoolIt
 // streaks, "tilted", first-time or smurf flags on other players.
 function getPlayerLabels(p: LiveGamePlayer): { text: string; cls: string }[] {
   const labels: { text: string; cls: string }[] = [];
+  if (!IN_GAME_ADVICE) return labels;
   if (p.smurf && p.smurf.games_played >= 10 && p.smurf.unique_champions <= 3) labels.push({ text: "OTP", cls: "label-otp" });
   if (p.streak >= 3) labels.push({ text: `${p.streak}W Streak`, cls: "label-winstreak" });
   if (p.ranked_losses > 0 && p.ranked_win_rate >= 0.58 && (p.ranked_wins + p.ranked_losses) >= 20) labels.push({ text: "HIGH WR", cls: "label-highwr" });
@@ -5226,7 +5232,7 @@ function LiveGamePlayerCard({ p, onViewPlayer, isEnemy, spellCd }: { p: LiveGame
       </div>
       <div className="lg-player-info">
         <span className="lg-player-name">
-          {p.premade_group != null && (
+          {IN_GAME_ADVICE && p.premade_group != null && (
             <span
               className="premade-badge"
               style={{ background: PREMADE_COLORS[(p.premade_group - 1) % PREMADE_COLORS.length] }}
@@ -7540,18 +7546,18 @@ function OverlayApp() {
       )}
 
       {/* Skill order — only when there is no level plan (which carries the
-          skill per level itself): one row, current level first */}
-      {!(myPlan && currentEntry) && ovSkillLevels.length >= currentLevel && (
+          skill per level itself): the whole order, as before the game */}
+      {!(myPlan && currentEntry) && ovSkillLevels.length > 0 && (
         <div className="ov-card ov-skills">
           <div className="ov-plan-header">
             <span className="ov-plan-header-title">Skills</span>
             {ovSkillPriority.length >= 2 && <span className="ov-skills-prio">{ovSkillPriority.join(" > ")}</span>}
           </div>
           <div className="ov-skills-row">
-            {ovSkillLevels.slice(currentLevel - 1, currentLevel - 1 + 9).map((k, i) => {
-              const lvl = currentLevel + i;
+            {ovSkillLevels.map((k, i) => {
+              const lvl = i + 1;
               return (
-                <span key={lvl} className={`ov-skill ov-skill-${k.toLowerCase()} ${lvl === currentLevel ? "is-now" : ""}`}>
+                <span key={lvl} className={`ov-skill ov-skill-${k.toLowerCase()} ${IN_GAME_ADVICE && lvl === currentLevel ? "is-now" : ""}`}>
                   <span className="ov-skill-lvl">{lvl}</span>
                   <span className="ov-skill-key">{k}</span>
                 </span>
