@@ -816,7 +816,9 @@ fn stop_recorder(recorder: Recorder, _timeout: std::time::Duration) -> Stopped {
     Stopped::Done(recorder.stop())
 }
 
-pub fn finish(rec: &SharedRecorder, game: GameInfo) -> Option<RecordingResult> {
+/// The bool is whether the file is closed: a stop that never returned may
+/// still be writing to it.
+pub fn finish(rec: &SharedRecorder, game: GameInfo) -> Option<(RecordingResult, bool)> {
     let session = rec.lock().unwrap_or_else(|e| e.into_inner()).session.take()?;
     let path = session.recorder.path().to_path_buf();
     let failure = session.recorder.failure();
@@ -886,7 +888,60 @@ pub fn finish(rec: &SharedRecorder, game: GameInfo) -> Option<RecordingResult> {
     if let Some(dir) = result.path.parent() {
         prune(dir, KEEP_RECENT);
     }
-    Some(result)
+    Some((result, !timed_out))
+}
+
+/// Makes a finished recording open at once in any player; see
+/// `clip::defragment`. Returns whether the file changed.
+pub fn make_plain(video: &Path) -> bool {
+    // One at a time: the pass at startup and the end of a game can meet.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let size = std::fs::metadata(video).map(|m| m.len()).unwrap_or(0);
+    // The copy needs as much space again until it replaces the original.
+    if video.parent().and_then(free_bytes).is_some_and(|free| free < size + 1_000_000_000) {
+        log::warn!("recording: not enough disk space to rewrite {}", video.display());
+        return false;
+    }
+    let started = std::time::Instant::now();
+    match crate::clip::defragment(video) {
+        Ok(None) => false,
+        Ok(Some(r)) => {
+            // Read again: "keep" may have been pressed in the meantime.
+            if let Some(mut meta) = read_meta(video) {
+                meta.bytes = r.bytes as i64;
+                meta.offset_secs = meta.offset_secs.map(|o| o - r.start_secs);
+                write_meta(video, &meta);
+            }
+            log::info!("recording: {} rewritten for playback in {:.1} s", video.display(), started.elapsed().as_secs_f64());
+            true
+        }
+        Err(e) => {
+            log::warn!("recording: {} left as recorded: {e}", video.display());
+            false
+        }
+    }
+}
+
+/// Does the same for recordings saved before this was done, or whose game
+/// ended badly. Waits while a game is being recorded.
+pub fn make_all_plain(dir: &Path, rec: &SharedRecorder, mut changed: impl FnMut()) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for p in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
+            if p.extension().is_some_and(|x| x == crate::clip::REWRITE_EXT) {
+                let _ = std::fs::remove_file(p); // the app closed half-way
+            }
+        }
+    }
+    // Newest first. Without info it is still being recorded.
+    for r in list(dir).into_iter().filter(|r| r.path.with_extension("json").exists()) {
+        while is_recording(rec) {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
+        if make_plain(&r.path) {
+            changed();
+        }
+    }
 }
 
 /// Display name for a queue id, as the live game shows it.

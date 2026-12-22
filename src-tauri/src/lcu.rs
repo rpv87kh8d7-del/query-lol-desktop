@@ -2745,7 +2745,13 @@ pub fn apply_live_data(live_state: &mut LiveGameState, raw: &serde_json::Value, 
         .or_else(|| team_of(my_name))
         .unwrap_or_default();
 
-    // Parse game events (objectives)
+    // Parse game events (objectives). The killer's name can come with or
+    // without the #TAG, so it is matched the same way as the rest.
+    let killer_team = |killer: &str| match team_of(killer) {
+        Some(t) if t == my_team => "Ally",
+        Some(_) => "Enemy",
+        None => "?",
+    };
     let mut events = vec![];
     if let Some(ev_data) = raw.get("events").and_then(|e| e.get("Events")).and_then(|e| e.as_array()) {
         for ev in ev_data {
@@ -2756,27 +2762,27 @@ pub fn apply_live_data(live_state: &mut LiveGameState, raw: &serde_json::Value, 
                 "DragonKill" => {
                     let dragon = ev.get("DragonType").and_then(|v| v.as_str()).unwrap_or("Dragon");
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("DragonKill".to_string(), format!("{} {} killed", team, dragon))
                 }
                 "BaronKill" => {
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("BaronKill".to_string(), format!("{} Baron killed", team))
                 }
                 "HeraldKill" | "RiftHeraldKill" => {
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("HeraldKill".to_string(), format!("{} Herald killed", team))
                 }
                 "TurretKilled" => {
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("TurretKilled".to_string(), format!("{} turret destroyed", team))
                 }
                 "InhibKilled" => {
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("InhibKilled".to_string(), format!("{} inhibitor destroyed", team))
                 }
                 "Multikill" => {
@@ -3459,6 +3465,18 @@ mod live_data_tests {
         assert!(g.allies[0].is_local && !g.enemies[0].is_local);
         assert_eq!(g.allies[0].live.as_ref().unwrap().current_gold, 500.0);
         assert!(g.live_data.unwrap().events[0].label.starts_with("Ally"));
+    }
+
+    #[test]
+    fn objectives_are_credited_with_or_without_the_tag() {
+        for (killer, team) in [("Me#EUW", "Ally"), ("me", "Ally"), ("Them#1234", "Enemy"), ("SRU_Baron", "?")] {
+            let mut a = answer(310.0);
+            a["events"]["Events"][0]["KillerName"] = json!(killer);
+            let mut g = game(vec![player("Me", 131)], vec![player("Them", 51)]);
+            apply_live_data(&mut g, &a, std::time::Instant::now(), "Me");
+            let label = g.live_data.unwrap().events[0].label.clone();
+            assert!(label.starts_with(team), "{killer}: {label}");
+        }
     }
 
     #[test]

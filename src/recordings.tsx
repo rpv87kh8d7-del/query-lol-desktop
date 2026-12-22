@@ -77,7 +77,8 @@ export function useRecordings(): Recording[] {
 const offsetOf = (r: Recording) => r.offset_secs ?? 0;
 const toVideo = (r: Recording, gameT: number) => Math.max(0, gameT + offsetOf(r));
 const gameLength = (r: Recording) => Math.max(0, r.duration_secs - offsetOf(r));
-const videoUrl = (r: Recording) => convertFileSrc(r.path);
+/** The size is in the address so a file rewritten in place is loaded afresh. */
+const videoUrl = (r: Recording) => `${convertFileSrc(r.path)}?v=${r.bytes}`;
 
 export function fmtClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -349,6 +350,10 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
   const [confirmDel, setConfirmDel] = useState(false);
   const [mediaLen, setMediaLen] = useState(0);
   const [videoFailed, setVideoFailed] = useState(false);
+  // Until the first picture: a blank stage otherwise looks like a black video.
+  const [ready, setReady] = useState(false);
+  const opened = useRef(performance.now());
+  const note = (text: string) => { invoke("log_playback", { id: rec.id, note: text }).catch(() => {}); };
   const [clip, setClip] = useState<ClipRange | null>(null);
   // Interrupted recordings may not know their length until the video loads.
   const len = rec.duration_secs || mediaLen || 1;
@@ -463,7 +468,13 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
           <div className="rec-stage">
             <video ref={video} className="rec-video" src={videoUrl(rec)} preload="auto" playsInline
               onLoadedMetadata={(e) => { setMediaLen(e.currentTarget.duration || 0); e.currentTarget.currentTime = startAt ?? 0; e.currentTarget.playbackRate = rate; e.currentTarget.play().catch(() => {}); }}
-              onError={() => setVideoFailed(true)}
+              onLoadedData={(e) => {
+                if (ready) return;
+                setReady(true);
+                const v = e.currentTarget;
+                note(`first picture after ${((performance.now() - opened.current) / 1000).toFixed(1)} s, ${v.videoWidth}x${v.videoHeight}, ${Math.round(v.duration)} s long`);
+              }}
+              onError={(e) => { setVideoFailed(true); const er = e.currentTarget.error; note(`failed, code ${er?.code ?? "?"}: ${er?.message ?? ""}`); }}
               onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
               onTimeUpdate={(e) => { if (!playing) setNow(e.currentTarget.currentTime); }}
               onClick={toggle} />
@@ -481,6 +492,8 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
                 <Icon name="warn" size={20} />
                 <span>This video can't be played. The file may have been moved or deleted.</span>
               </div>
+            ) : !ready ? (
+              <div className="rec-stage-error" role="status"><span>Opening the video…</span></div>
             ) : !playing && (
               <button className="rec-stage-play" onClick={toggle} aria-label="Play"><Icon name="play" size={26} /></button>
             )}

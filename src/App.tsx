@@ -5408,8 +5408,8 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
   const [alerts, setAlerts] = useState<{ id: string; text: string; type: "info" | "warning"; time: number }[]>([]);
   const alertManager = useAlertManager(setAlerts);
 
-  // Find local player
-  const localPlayer = game.allies.find(p => p.live != null) ?? game.allies[0];
+  // You, never just the first ally: the build panel would follow their items.
+  const localPlayer = findMe(game, null);
   const localLive = localPlayer?.live;
   const build = game.recommended_build;
 

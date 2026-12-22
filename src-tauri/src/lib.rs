@@ -267,10 +267,13 @@ async fn open_screen_recording_settings(app_handle: tauri::AppHandle) -> Result<
 fn finish_recording(rec: &recorder::SharedRecorder, app: &tauri::AppHandle, info: recorder::GameInfo) {
     let (rec, app) = (rec.clone(), app.clone());
     tokio::task::spawn_blocking(move || {
-        let saved = recorder::finish(&rec, info).is_some();
+        let saved = recorder::finish(&rec, info);
         let state = app.state::<SharedState>().inner().clone();
         tauri::async_runtime::block_on(sync_recording_status(&state, &rec, &app));
-        if saved {
+        if let Some((result, closed)) = saved {
+            if closed {
+                recorder::make_plain(&result.path);
+            }
             let _ = app.emit("recordings-changed", ());
         }
     });
@@ -316,6 +319,13 @@ async fn delete_recording(id: String, app_handle: tauri::AppHandle) -> Result<()
     recorder::delete(&recorder::recordings_dir(&app_handle), &id)?;
     let _ = app_handle.emit("recordings-changed", ());
     Ok(())
+}
+
+/// How opening a recording went, for the log.
+#[tauri::command]
+fn log_playback(id: String, note: String) {
+    let clean = |s: String| s.chars().filter(|c| !c.is_control()).take(300).collect::<String>();
+    log::info!("playback of {}: {}", clean(id), clean(note));
 }
 
 #[tauri::command]
@@ -595,6 +605,12 @@ async fn rune_page_name(creds: &models::LcuCredentials, champion_id: Option<i64>
     lcu::rune_page_title(champion.as_deref(), opponent.as_deref())
 }
 
+/// Wait before a failed build fetch is repeated: 3 s, doubling up to 30 s, so
+/// an OP.GG outage is not met with a request on every poll.
+fn build_retry_delay(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((3u64 << failures.min(4)).min(30))
+}
+
 async fn poll_loop(
     creds: models::LcuCredentials,
     state: SharedState,
@@ -604,6 +620,8 @@ async fn poll_loop(
     let mut last_champion_id: i64 = 0;
     let mut last_draft_hash: u64 = 0;
     let mut base_build: Option<BaseBuild> = None;
+    // A failed build fetch is tried again later: (failures so far, when).
+    let mut build_retry: Option<(u32, std::time::Instant)> = None;
     let mut matchup_key: Option<(i64, i64)> = None;
     // Bounded retries for backfilling the post-game gold chart from the LCU.
     let mut timeline_backfill_tries: u32 = 0;
@@ -838,12 +856,22 @@ async fn poll_loop(
                 }
             }
 
-            // If our champion changed, fetch build
-            if champion_id > 0 && champion_id != last_champion_id {
+            // If our champion changed, fetch build. A fetch that failed is
+            // repeated for the same champion, or "Fetching optimal build"
+            // would stay up for the rest of champion select.
+            let champion_changed = champion_id != last_champion_id;
+            let retry_due = build_retry.is_some_and(|(_, at)| std::time::Instant::now() >= at);
+            if champion_id > 0 && (champion_changed || retry_due) {
                 last_champion_id = champion_id;
-                log::info!("Champion detected: {} (position: {})", champion_id, position);
+                let failures = if champion_changed { 0 } else { build_retry.map_or(0, |(n, _)| n) };
+                build_retry = None;
+                if champion_changed {
+                    log::info!("Champion detected: {} (position: {})", champion_id, position);
+                } else {
+                    log::info!("Fetching the build for {} again (attempt {})", champion_id, failures + 1);
+                }
 
-                {
+                if champion_changed {
                     let mut s = state.lock().await;
                     s.champion_id = Some(champion_id);
                     s.assigned_position = Some(position.clone());
@@ -906,7 +934,11 @@ async fn poll_loop(
                             log::info!("Auto-apply completed");
                         }
                     }
-                    Err(e) => log::warn!("Failed to fetch champion data: {}", e),
+                    Err(e) => {
+                        let wait = build_retry_delay(failures);
+                        log::warn!("Failed to fetch champion data: {}; trying again in {} s", e, wait.as_secs());
+                        build_retry = Some((failures + 1, std::time::Instant::now() + wait));
+                    }
                 }
             }
 
@@ -2040,6 +2072,7 @@ pub fn run() {
             set_recording_kept,
             delete_recording,
             open_recordings_folder,
+            log_playback,
             export_clip,
             reveal_clip,
             open_screen_recording_settings,
@@ -2050,7 +2083,13 @@ pub fn run() {
         .setup(|app| {
             // A crash or forced quit mid-game leaves a video with no metadata.
             let rec_dir = recorder::recordings_dir(app.handle());
-            std::thread::spawn(move || recorder::recover_orphans(&rec_dir));
+            let (rec, handle) = (app.state::<recorder::SharedRecorder>().inner().clone(), app.handle().clone());
+            std::thread::spawn(move || {
+                recorder::recover_orphans(&rec_dir);
+                recorder::make_all_plain(&rec_dir, &rec, || {
+                    let _ = handle.emit("recordings-changed", ());
+                });
+            });
             recorder::prepare();
             // Load persisted preferences
             let cfg = config::load(app.handle());
@@ -2096,4 +2135,13 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod build_retry_tests {
+    #[test]
+    fn the_wait_doubles_up_to_half_a_minute() {
+        let waits: Vec<u64> = (0..6).map(|n| super::build_retry_delay(n).as_secs()).collect();
+        assert_eq!(waits, [3, 6, 12, 24, 30, 30]);
+    }
 }

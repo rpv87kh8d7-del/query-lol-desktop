@@ -828,9 +828,97 @@ pub fn unique_path(dir: &Path, stem: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
+// ---------- whole recordings ----------
+
+/// A recording rewritten in place by `defragment`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rewritten {
+    pub bytes: u64,
+    /// Seconds cut before the first keyframe (0 for a normal recording).
+    pub start_secs: f64,
+}
+
+/// Whether a video sample is what its index says: H.264 units whose lengths
+/// add up to the sample's size. Guards against replacing a recording after
+/// reading its fragments wrongly.
+fn holds_h264(file: &mut File, s: &Sample) -> bool {
+    let Ok(b) = read_at(file, s.offset, u64::from(s.size)) else { return false };
+    let mut o = 0usize;
+    while o < b.len() {
+        match be_u32(&b, o) {
+            Ok(n) if n > 0 => o = o.saturating_add(4 + n as usize),
+            _ => return false,
+        }
+    }
+    !b.is_empty() && o == b.len()
+}
+
+/// Rewrites a fragmented recording as a plain MP4 with its index up front,
+/// without re-encoding. Recordings are fragmented so that a crash costs only
+/// the last seconds, but a player has to visit every fragment before it can
+/// show anything: about a thousand reads for a 36-minute game, during which
+/// the picture stays black. `None` when the file is already plain. On any
+/// error the original is left as it was.
+pub fn defragment(video: &Path) -> Result<Option<Rewritten>, String> {
+    let mut file = File::open(video).map_err(|e| format!("couldn't open the recording: {e}"))?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    if !top_level(&mut file, len)?.iter().any(|b| &b.0 == b"moof") {
+        return Ok(None);
+    }
+    let tracks = read_movie(&mut file)?;
+    let (cuts, start_secs, _) = plan(&tracks, 0.0, f64::INFINITY)?;
+    let v = cuts[0].samples;
+    if ![0, v.len() / 2, v.len() - 1].iter().all(|&i| holds_h264(&mut file, &v[i])) {
+        return Err("the recording's index doesn't match its video".into());
+    }
+    let part = video.with_extension(REWRITE_EXT);
+    let done = write_clip(&mut file, &cuts, &part).and_then(|bytes| {
+        drop(file);
+        // Deleted or renamed meanwhile: don't bring it back.
+        if !video.exists() {
+            return Err("the recording is gone".into());
+        }
+        std::fs::rename(&part, video).map_err(|e| format!("couldn't replace the recording: {e}"))?;
+        Ok(Some(Rewritten { bytes, start_secs }))
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+/// Extension of the file `defragment` writes before it replaces the original.
+pub const REWRITE_EXT: &str = "rewrite";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rewrites a real file in place: `DEFRAG_SRC=in.mp4 cargo test --lib
+    /// clip::tests::defragment_file -- --nocapture`. Skipped without it.
+    #[test]
+    fn defragment_file() {
+        let Ok(src) = std::env::var("DEFRAG_SRC") else { return };
+        let started = std::time::Instant::now();
+        let r = defragment(Path::new(&src)).unwrap();
+        println!("{r:?} in {:.1}s", started.elapsed().as_secs_f64());
+        assert!(r.is_some());
+        assert_eq!(defragment(Path::new(&src)).unwrap(), None); // plain now
+    }
+
+    #[test]
+    fn a_damaged_recording_is_left_alone() {
+        let f = std::env::temp_dir().join(format!("querylol-defrag-{}.mp4", std::process::id()));
+        // What a recording holds when nothing was written after the header.
+        let mut b = Vec::new();
+        put_box(&mut b, b"ftyp", b"isom\0\0\x02\0");
+        put_box(&mut b, b"moof", &[0; 8]);
+        std::fs::write(&f, &b).unwrap();
+        assert!(defragment(&f).is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b);
+        assert!(!f.with_extension(REWRITE_EXT).exists());
+        std::fs::remove_file(&f).unwrap();
+    }
 
     /// Cuts a real file: `CLIP_SRC=in.mp4 CLIP_DST=out.mp4 CLIP_RANGE=12.3,24
     /// cargo test --lib clip::tests::cut_file -- --nocapture`. Skipped
