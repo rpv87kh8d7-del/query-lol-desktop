@@ -72,7 +72,7 @@ Current version: **0.28.20**. The largest changes come first; see [Version histo
 
 A desktop companion app for League of Legends that auto-configures optimal builds, provides counter-based pick/ban suggestions, real-time in-game tracking, and post-game analysis — all in real time.
 
-Built with **Tauri** (Rust) + **React** (TypeScript). Lightweight (~15MB), no Overwolf, no Electron. Optionally records your games and lets you jump straight to every kill, death and objective.
+Built with **Tauri** (Rust) + **React** (TypeScript). Lightweight (about 4 MB to download on Windows), no Overwolf, no Electron. Optionally records your games and lets you jump straight to every kill, death and objective.
 
 **🌐 Website:** https://ishtartec.github.io/query-lol-desktop/ · **⬇️ [Download latest release](https://github.com/ishtartec/query-lol-desktop/releases/latest)**
 
@@ -217,7 +217,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - **Clip export** — mark a start and an end (Set start / Set end, I / O, or ±10 s around the selected moment) and export it as an MP4 to your Downloads folder, ready to drop into Discord. The clip is copied without re-encoding, so it is instant and full quality; it starts on the keyframe up to 2 s before your mark
 - **Post-game card** — Watch, Keep or Delete right after the game; it opens at your best moment
 - **Library** — in the lobby, with disk usage, a Kept tab, delete with undo, and a Watch button on match history rows that were recorded
-- **Storage** — 1080p60 H.264 at 6 Mbps with AAC audio, about 1.6 GB per 35-minute game, encoded on the GPU. The last 10 games are kept automatically; kept recordings are never deleted. Recording is skipped when less than 4 GB of disk is free. On macOS, if the app quits mid-game the video is still playable up to the last 10 seconds
+- **Storage** — 1080p60 H.264 at 6 Mbps with AAC audio, about 1.6 GB per 35-minute game, encoded on the GPU. On Windows it can also be encoded on the processor, at 720p and 30 fps. The last 10 games are kept automatically; kept recordings are never deleted. Recording is skipped when less than 4 GB of disk is free. On macOS, if the app quits mid-game the video is still playable up to the last 10 seconds
 - **macOS** — needs macOS 13 or later and the Screen Recording permission (asked when you turn it on)
 - **Windows (beta)** — Windows Graphics Capture + Media Foundation. Records the game window with only the game's own audio, so voice chat and music stay out (Windows 10 2004 or later; older versions record all system audio). Use **Borderless** or **Windowed** display mode: exclusive Fullscreen may produce no video
 
