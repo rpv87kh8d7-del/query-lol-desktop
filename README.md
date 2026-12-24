@@ -4,7 +4,7 @@
 
 ## Changes in this fork
 
-Current version: **0.28.18**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.28.19**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -16,7 +16,7 @@ Current version: **0.28.18**. The largest changes come first; see [Version histo
 6. **More on the TAB overlay.** Skill order, your matchup note and goal progress. Adjustable size and background.
 7. **Voice cue settings.** Volume and a test button for the objective cues.
 8. **Smaller additions.** Rune pages named `QL: Ahri vs Sylas`, a button to reapply the build in champ select, version and build number in Settings, and a log file (`%APPDATA%\ia.ixen.query-lol-desktop\logs\querylol.log`).
-9. **Pick advisor.** Suggests champions from the lane matchup, your mastery and what the team lacks, and says when a champion you know does better than the one you hover. Enemy lanes the client hides are estimated. Adapted from [victorcarmo2003's fork](https://github.com/victorcarmo2003/query-lol-desktop) (MIT).
+9. **Pick advisor.** Suggests champions from the lane matchup, your mastery and what the team lacks, and says when a champion you know does better than the one you hover. Adapted from [victorcarmo2003's fork](https://github.com/victorcarmo2003/query-lol-desktop) (MIT).
 10. **CS and gold per minute** stay on screen during the game, without TAB (setting).
 
 ### Fixes to the original
@@ -42,6 +42,7 @@ Current version: **0.28.18**. The largest changes come first; see [Version histo
 
 | Version | Changes |
 |---|---|
+| **0.28.19** | Enemy lane estimate from 0.28.18 removed; GitHub builds the Windows version only |
 | **0.28.18** | Pick advisor, likely enemy lanes, CS and gold per minute always on screen, build found when opened mid-game, waits for the login |
 | **0.28.17** | Tray icon on Windows: closing the window keeps the app running, or quits it (setting) |
 | **0.28.16** | Removed in-game features that could break Riot's rules |

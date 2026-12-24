@@ -59,7 +59,6 @@ interface DraftPlayer {
   champion_id: number;
   position: string;
   is_local: boolean;
-  position_estimated?: boolean;
 }
 
 interface DraftState {
@@ -3185,7 +3184,7 @@ function App() {
                       <ChampionIcon championId={p.champion_id} size={36} />
                       <div className="cs-player-info">
                         <ChampionNameLabel championId={p.champion_id} fallback="..." />
-                        {p.position && <span className="cs-player-pos" title={p.position_estimated ? "Likely lane: the client hides the enemy's" : undefined}><PositionIcon pos={p.position} size={12} /> {POSITION_LABELS[p.position] || p.position.toUpperCase()}{p.position_estimated && "?"}</span>}
+                        {p.position && <span className="cs-player-pos"><PositionIcon pos={p.position} size={12} /> {POSITION_LABELS[p.position] || p.position.toUpperCase()}</span>}
                       </div>
                       {wr !== undefined && (
                         <Badge tone={wr >= 0.52 ? "positive" : wr <= 0.48 ? "negative" : "neutral"}

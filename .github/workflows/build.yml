@@ -18,17 +18,15 @@ jobs:
         include:
           - platform: windows-latest
             target: x86_64-pc-windows-msvc
-          - platform: macos-latest
-            target: aarch64-apple-darwin
 
     runs-on: ${{ matrix.platform }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: pnpm
@@ -46,7 +44,7 @@ jobs:
       # URLs and hashes mirror tauri-bundler 2.11 (msi/mod.rs, nsis/mod.rs).
       - name: Cache Tauri bundler tools
         if: matrix.platform == 'windows-latest'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~\AppData\Local\tauri
           key: tauri-tools-wix314-nsis311-utils053
@@ -96,7 +94,7 @@ jobs:
 
       - name: Upload artifacts
         if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: QueryLoL-${{ matrix.platform == 'windows-latest' && 'windows' || 'macos' }}
           path: |

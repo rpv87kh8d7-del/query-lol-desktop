@@ -1005,7 +1005,6 @@ pub fn extract_draft_state(session: &ChampSelectSession) -> DraftState {
             champion_id: champ_id,
             position: p.assigned_position.clone().unwrap_or_default().to_lowercase(),
             is_local: p.cell_id == my_cell,
-            position_estimated: false,
         }
     }).collect();
 
@@ -1019,7 +1018,6 @@ pub fn extract_draft_state(session: &ChampSelectSession) -> DraftState {
             champion_id: champ_id,
             position: p.assigned_position.clone().unwrap_or_default().to_lowercase(),
             is_local: false,
-            position_estimated: false,
         }
     }).collect();
 

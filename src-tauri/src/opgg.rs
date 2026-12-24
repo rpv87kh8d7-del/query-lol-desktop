@@ -1,5 +1,5 @@
 use crate::models::*;
-use crate::advisor::{LaneChampion, Matchups, LANES};
+use crate::advisor::{LaneChampion, Matchups};
 use log::{info, warn};
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
@@ -604,26 +604,14 @@ pub async fn fetch_counters(region: &str, champion_id: i64, position: &str) -> R
     Ok(matchups.iter().map(|(id, (win, play))| (*id, *win as f64 / *play as f64)).collect())
 }
 
-/// Every champion played in a lane, and how each champion splits its games
-/// between lanes.
-pub async fn fetch_lanes(region: &str, position: &str) -> Result<(Vec<LaneChampion>, HashMap<i64, [f64; 5]>), String> {
+/// Every champion played in a lane.
+pub async fn fetch_lane(region: &str, position: &str) -> Result<Vec<LaneChampion>, String> {
     let data = fetch_tier_list_response(&format!("{}/{}/champions/ranked", OPGG_API_BASE, region)).await?;
-    let mut lane = vec![];
-    let mut rates = HashMap::new();
-    for champ in &data.data {
-        let mut split = [0.0; 5];
-        for p in &champ.positions {
-            let name = p.name.to_lowercase();
-            if name == position {
-                lane.push(LaneChampion { id: champ.id, win_rate: p.stats.win_rate, pick_rate: p.stats.pick_rate });
-            }
-            if let Some(i) = LANES.iter().position(|(_, opgg)| name == *opgg) {
-                split[i] = p.stats.role_rate;
-            }
-        }
-        rates.insert(champ.id, split);
-    }
-    Ok((lane, rates))
+    Ok(data.data.iter()
+        .flat_map(|champ| champ.positions.iter()
+            .filter(|p| p.name.to_lowercase() == position)
+            .map(|p| LaneChampion { id: champ.id, win_rate: p.stats.win_rate, pick_rate: p.stats.pick_rate }))
+        .collect())
 }
 
 /// Fetch game_lengths data for a champion to analyze early/late power.

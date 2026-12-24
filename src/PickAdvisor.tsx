@@ -19,7 +19,6 @@ interface Pick {
 export interface PickAdvice {
   position: string;
   opponent: number | null;
-  opponent_estimated: boolean;
   likely: { champion_id: number; pick_rate: number }[];
   best: Pick | null;
   yours: Pick[];
@@ -125,7 +124,7 @@ export function PickAdvisor({ advice, champions, iconUrl, splashUrl, onPick }: {
       <header className="pa-head">
         <h3>Who to pick: {lane}</h3>
         {known ? (
-          <span className="pa-rival">against {icon(advice.opponent!, 22)} <b>{rival}</b>{advice.opponent_estimated && " (likely lane)"}</span>
+          <span className="pa-rival">against {icon(advice.opponent!, 22)} <b>{rival}</b></span>
         ) : advice.likely.length > 0 && (
           <span className="pa-rival" title="How often each one is played in this lane">
             You may face:

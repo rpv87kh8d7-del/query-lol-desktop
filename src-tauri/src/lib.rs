@@ -692,7 +692,6 @@ async fn pick_advice(
         position,
         lane,
         opponent: opponent.map(|e| e.champion_id),
-        opponent_estimated: opponent.is_some_and(|e| e.position_estimated),
         matchups: &matchups,
         allies: &allies,
         taken: &taken,
@@ -730,7 +729,6 @@ struct LaneData {
     region: String,
     position: &'static str,
     champions: Vec<advisor::LaneChampion>,
-    rates: std::collections::HashMap<i64, [f64; 5]>,
 }
 
 async fn poll_loop(
@@ -745,7 +743,7 @@ async fn poll_loop(
     // A failed build fetch is tried again later: (failures so far, when).
     let mut build_retry: Option<(u32, std::time::Instant)> = None;
     let mut matchup_key: Option<(i64, i64)> = None;
-    // The lane we advise for: its champions, and everyone's usual lanes.
+    // The lane we advise for and its champions.
     let mut lanes: Option<LaneData> = None;
     let mut lanes_tried: Option<std::time::Instant> = None;
     // Read again on every champion select: both change between games.
@@ -875,9 +873,9 @@ async fn poll_loop(
             };
 
             let (mut champion_id, position, champion_locked) = lcu::extract_champion_from_session(&session);
-            let mut draft = lcu::extract_draft_state(&session);
+            let draft = lcu::extract_draft_state(&session);
 
-            // The lane we advise for, and the enemy lanes the client hides.
+            // The lane we advise for. Enemy lanes the client hides stay unknown.
             if !is_aram {
                 let (region, my_lane) = {
                     let s = state.lock().await;
@@ -887,16 +885,13 @@ async fn poll_loop(
                 let known = lanes.as_ref().is_some_and(|l| l.region == region && l.position == my_lane);
                 if !known && lanes_tried.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(15)) {
                     lanes_tried = Some(std::time::Instant::now());
-                    match opgg::fetch_lanes(&region, my_lane).await {
-                        Ok((champions, rates)) => {
-                            lanes = Some(LaneData { region, position: my_lane, champions, rates });
+                    match opgg::fetch_lane(&region, my_lane).await {
+                        Ok(champions) => {
+                            lanes = Some(LaneData { region, position: my_lane, champions });
                             lanes_tried = None;
                         }
                         Err(e) => log::warn!("No lane data: {}", e),
                     }
-                }
-                if let Some(l) = &lanes {
-                    advisor::estimate_lanes(&mut draft.enemies, &l.rates);
                 }
             }
 
@@ -931,7 +926,7 @@ async fn poll_loop(
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 for a in &draft.allies { a.champion_id.hash(&mut hasher); }
-                for e in &draft.enemies { e.champion_id.hash(&mut hasher); }
+                for e in &draft.enemies { (e.champion_id, &e.position).hash(&mut hasher); }
                 for b in &draft.ally_bans { b.hash(&mut hasher); }
                 for b in &draft.enemy_bans { b.hash(&mut hasher); }
                 // Changes once when the lane data loads.

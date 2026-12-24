@@ -3,7 +3,7 @@
 //!
 //! Adapted from https://github.com/victorcarmo2003/query-lol-desktop (MIT).
 
-use crate::models::{DraftPlayer, MatchHistoryEntry};
+use crate::models::MatchHistoryEntry;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -29,44 +29,13 @@ static TRAITS: LazyLock<Traits> = LazyLock::new(|| {
 // --- Lanes ---
 
 /// (League client name, OP.GG name)
-pub const LANES: [(&str, &str); 5] = [
+const LANES: [(&str, &str); 5] = [
     ("top", "top"), ("jungle", "jungle"), ("middle", "mid"), ("bottom", "adc"), ("utility", "support"),
 ];
 
 fn lane_index(position: &str) -> Option<usize> {
     let p = position.to_ascii_lowercase();
     LANES.iter().position(|(lcu, opgg)| p == *lcu || p == *opgg)
-}
-
-/// The client hides enemy lanes in most queues. Fills the blanks with the
-/// likeliest arrangement: one enemy per lane, by how often each champion is
-/// played there.
-pub fn estimate_lanes(enemies: &mut [DraftPlayer], rates: &HashMap<i64, [f64; 5]>) {
-    let mut free: Vec<usize> = (0..5)
-        .filter(|&i| !enemies.iter().any(|e| lane_index(&e.position) == Some(i)))
-        .collect();
-    let blanks: Vec<usize> = enemies.iter().enumerate()
-        .filter(|(_, e)| e.position.is_empty() && rates.contains_key(&e.champion_id))
-        .map(|(i, _)| i)
-        .collect();
-    let odds: Vec<[f64; 5]> = blanks.iter().map(|&i| rates[&enemies[i].champion_id]).collect();
-
-    fn best(odds: &[[f64; 5]], free: &mut Vec<usize>) -> (f64, Vec<usize>) {
-        let Some((first, rest)) = odds.split_first() else { return (1.0, vec![]) };
-        let mut top = (-1.0, vec![]);
-        for i in 0..free.len() {
-            let lane = free.remove(i);
-            let (p, mut lanes) = best(rest, free);
-            free.insert(i, lane);
-            let p = p * first[lane].max(0.001);
-            if p > top.0 { lanes.insert(0, lane); top = (p, lanes); }
-        }
-        top
-    }
-    for (i, lane) in blanks.into_iter().zip(best(&odds, &mut free).1) {
-        enemies[i].position = LANES[lane].0.to_string();
-        enemies[i].position_estimated = true;
-    }
 }
 
 /// The player's lane when the queue does not assign one: the one they play most.
@@ -94,7 +63,6 @@ pub struct Draft<'a> {
     pub lane: &'a [LaneChampion],
     /// The enemy in the player's lane, once picked.
     pub opponent: Option<i64>,
-    pub opponent_estimated: bool,
     pub matchups: &'a HashMap<i64, std::sync::Arc<Matchups>>,
     pub allies: &'a [i64],
     /// Banned, or picked by someone else.
@@ -137,7 +105,6 @@ pub struct Swap { pub from: Pick, pub to: Pick }
 pub struct PickAdvice {
     pub position: String,
     pub opponent: Option<i64>,
-    pub opponent_estimated: bool,
     /// Who usually shows up in this lane, while the opponent is unknown.
     pub likely: Vec<Opponent>,
     pub best: Option<Pick>,
@@ -279,7 +246,7 @@ pub fn advise(d: &Draft) -> PickAdvice {
         yours.iter().chain(&counters).chain(&strongest).max_by(|a, b| a.score.total_cmp(&b.score)).cloned()
     });
     PickAdvice {
-        position: d.position.to_string(), opponent: d.opponent, opponent_estimated: d.opponent_estimated,
+        position: d.position.to_string(), opponent: d.opponent,
         likely, best, yours, counters, strongest, current, swap, mastery_loaded,
     }
 }
@@ -315,7 +282,7 @@ mod tests {
         }
         fn run(&self) -> PickAdvice {
             advise(&Draft {
-                position: "top", lane: &self.lane, opponent: self.opponent, opponent_estimated: false, matchups: &self.matchups,
+                position: "top", lane: &self.lane, opponent: self.opponent, matchups: &self.matchups,
                 allies: &self.allies, taken: &self.taken, pickable: &self.pickable, hovered: self.hovered,
                 mastery: &self.mastery, recent: &self.recent,
             })
@@ -385,24 +352,5 @@ mod tests {
         let a = Case { allies: vec![238, 157, 222], ..Case::new() }.run(); // Zed, Yasuo, Jinx
         let malphite = a.yours.iter().find(|p| p.champion_id == MALPHITE).unwrap();
         assert_eq!(malphite.fills, ["magic", "frontline"]);
-    }
-
-    #[test]
-    fn enemy_lanes_are_estimated_together() {
-        let p = |id, position: &str| DraftPlayer { champion_id: id, position: position.into(), is_local: false, position_estimated: false };
-        let rates = HashMap::from([
-            (1, [0.6, 0.0, 0.4, 0.0, 0.0]), // mostly top, but...
-            (2, [1.0, 0.0, 0.0, 0.0, 0.0]), // ...this one is only ever top
-            (3, [0.0, 0.0, 0.9, 0.0, 0.1]),
-        ]);
-        let mut team = [p(1, ""), p(2, ""), p(0, "")];
-        estimate_lanes(&mut team, &rates);
-        assert_eq!(team.each_ref().map(|e| e.position.as_str()), ["middle", "top", ""]);
-        assert!(team[0].position_estimated && !team[2].position_estimated);
-        // A lane the client did report is kept and not given twice.
-        let mut team = [p(1, ""), p(3, "middle")];
-        estimate_lanes(&mut team, &rates);
-        assert_eq!(team.each_ref().map(|e| e.position.as_str()), ["top", "middle"]);
-        assert!(!team[1].position_estimated);
     }
 }

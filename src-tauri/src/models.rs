@@ -37,9 +37,6 @@ pub struct DraftPlayer {
     pub champion_id: i64,
     pub position: String,
     pub is_local: bool,
-    /// The client did not say; `position` is our guess.
-    #[serde(default)]
-    pub position_estimated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -543,9 +540,6 @@ pub struct OpggPositionStats {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpggPositionWinRate {
-    /// Share of the champion's games played in this lane.
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub role_rate: f64,
     #[serde(default, deserialize_with = "null_as_default")]
     pub win_rate: f64,
     #[serde(default, deserialize_with = "null_as_default")]
