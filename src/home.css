@@ -1,0 +1,94 @@
+/* The home screen between games. Prefixed `home-`. */
+.home { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 16px; max-width: 1216px; margin: 0 auto; }
+.home-top { display: flex; flex-wrap: wrap; gap: 16px; }
+.home-card { background: var(--bg-card); border-radius: var(--radius-lg); padding: 22px 26px; box-sizing: border-box; min-width: 0; }
+.home-card h2 { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.3; }
+.home-grow { flex: 1; min-width: 0; }
+.home-strong { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.home .home-strong span { font-size: inherit; font-weight: inherit; }
+.home-sub { font-size: 13px; color: var(--text-secondary); }
+
+.home-goal { flex: 999 1 540px; display: flex; flex-direction: column; justify-content: space-between; gap: 20px; }
+.home-goal-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 14px; }
+.home-goal-head > div { flex: 1 1 320px; min-width: 0; }
+.home-goal-head h1 { margin: 4px 0 0; font-size: 30px; line-height: 1.15; font-weight: 700; letter-spacing: -.02em; }
+.home-goal-head p { margin: 8px 0 0; font-size: 14px; color: var(--text-secondary); }
+.home-eyebrow { font-size: 13px; font-weight: 600; color: var(--accent-gold-text); }
+
+.home-bars { position: relative; display: flex; align-items: flex-end; gap: 10px; height: 132px; padding-right: 74px; }
+.home-bar { flex: 1 1 0; min-width: 0; max-width: 92px; display: flex; align-items: flex-end; justify-content: center; border-radius: 4px 4px 0 0; background: #3a4a5e; }
+.home-bar span { padding-bottom: 8px; font-size: 14px; line-height: 1; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.home-bar.is-met { background: var(--positive); }
+.home-bar.is-met span { color: #07150d; }
+.home-bars-goal { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--accent-gold-text); pointer-events: none; }
+.home-bars-goal span { position: absolute; right: 0; bottom: 4px; font-size: 12px; font-weight: 600; color: var(--accent-gold-text); font-variant-numeric: tabular-nums; }
+.home-bars-axis { display: flex; justify-content: space-between; padding: 8px 74px 0 0; font-size: 12px; color: var(--text-secondary); }
+
+.home-picks { flex: 1 1 320px; }
+.home-picks h2 { margin-bottom: 14px; }
+.home-picks h2 + p { margin: -10px 0 14px; }
+.connect-card > .q-btn { margin-bottom: 14px; }
+.home-pick { display: flex; align-items: center; gap: 14px; padding: 11px 0; border-top: 1px solid var(--border); }
+.home-pick .champ-icon { border-radius: 10px; }
+.home-pick-rate { text-align: right; }
+.home-pick-rate strong { display: block; font-size: 17px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+
+.home-habit { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 28px; background: var(--surface-3); }
+.home-habit-count { font-size: 40px; line-height: 1; font-weight: 700; letter-spacing: -.03em; color: #f58a99; font-variant-numeric: tabular-nums; }
+.home-habit-count span { font-size: 18px; font-weight: 600; letter-spacing: 0; color: #a9b3c0; }
+.home-habit-text { flex-basis: 340px; }
+.home-habit p { margin: 3px 0 0; font-size: 14px; color: #a9b3c0; }
+.home-habit-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.home-habit .q-btn { height: 40px; }
+.home-habit .q-btn-secondary { border-color: #3a4d64; color: var(--text-primary); }
+
+.home-recent { padding-bottom: 12px; }
+.home-recent-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.home-link { padding: 8px 0; border: none; background: none; cursor: pointer; font: 600 13px Inter, -apple-system, sans-serif; color: var(--accent-gold-text); }
+.home-link:hover { text-decoration: underline; }
+.home-link:focus-visible, .home-game-open:focus-visible { outline: 2px solid var(--accent-gold); outline-offset: 2px; }
+.home-game { display: flex; align-items: center; gap: 16px; border-top: 1px solid var(--border); }
+.home-game-open {
+  flex: 1; min-width: 0; display: grid; align-items: center; gap: 4px 16px; padding: 10px 0; text-align: left;
+  grid-template-columns: 40px minmax(120px, 2.2fr) minmax(44px, .7fr) minmax(84px, 1fr) minmax(76px, 1fr) minmax(88px, 1fr);
+  border: none; background: none; color: var(--text-primary); cursor: pointer; font: 400 14px Inter, -apple-system, sans-serif;
+}
+.home-game-open:disabled { cursor: default; }
+.home-game-open:not(:disabled):hover .home-strong { color: var(--accent-gold-text); }
+.home-game-name { display: flex; flex-direction: column; min-width: 0; }
+.home-game-result { font-weight: 700; }
+.home-game-result.is-win { color: var(--positive); }
+.home-game-result.is-loss { color: #f58a99; }
+.home-game-kda { font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-game-place { color: #c9ced6; }
+.home-game-goal { color: var(--text-secondary); }
+.home-game-goal.is-met { color: var(--text-primary); }
+.home-game-review { flex: none; width: 128px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+span.home-game-review { text-align: center; }
+.home-game-review svg { color: var(--accent-gold-text); }
+@media (max-width: 860px) {
+  .home-game-open { grid-template-columns: 40px minmax(110px, 2fr) 44px minmax(80px, 1fr); }
+  .home-game-place, .home-game-goal { display: none; }
+}
+
+.offline-bar {
+  position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+  max-width: 1216px; box-sizing: border-box; margin: 0 auto 16px; padding: 12px 12px 12px 26px;
+  border-radius: var(--radius-lg); background: var(--bg-card); font-size: 14px; color: var(--text-secondary);
+}
+.q-btn:disabled { opacity: .6; cursor: default; }
+
+/* Home / Games / Progress, in the title bar. */
+.home-tabs { margin-left: 18px; }
+@media (max-width: 1060px) { .header:has(.home-tabs) .header-phase { display: none; } }
+.home-week { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* What the small in-game box shows. */
+.mini-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.mini-pick {
+  height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--border-strong); background: transparent;
+  color: var(--text-secondary); font: 600 12px Inter, -apple-system, sans-serif; cursor: pointer;
+}
+.mini-pick:hover { color: var(--text-primary); }
+.mini-pick:focus-visible { outline: 2px solid var(--accent-gold); outline-offset: 2px; }
+.mini-pick.is-on { background: var(--accent-gold-soft); border-color: var(--accent-gold-line); color: var(--accent-gold-text); }

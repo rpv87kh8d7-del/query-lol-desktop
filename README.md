@@ -4,7 +4,7 @@
 
 ## Changes in this fork
 
-Current version: **0.28.19**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.28.20**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -17,7 +17,11 @@ Current version: **0.28.19**. The largest changes come first; see [Version histo
 7. **Voice cue settings.** Volume and a test button for the objective cues.
 8. **Smaller additions.** Rune pages named `QL: Ahri vs Sylas`, a button to reapply the build in champ select, version and build number in Settings, and a log file (`%APPDATA%\ia.ixen.query-lol-desktop\logs\querylol.log`).
 9. **Pick advisor.** Suggests champions from the lane matchup, your mastery and what the team lacks, and says when a champion you know does better than the one you hover. Adapted from [victorcarmo2003's fork](https://github.com/victorcarmo2003/query-lol-desktop) (MIT).
-10. **CS and gold per minute** stay on screen during the game, without TAB (setting).
+10. **Small stats box.** Your own numbers on screen during the game, without TAB: CS and gold per minute, KDA, kill participation, vision or your goal. Pick which, and where.
+11. **New home screen.** One goal for the next game, which champions to play, your most common mistake and your last games. It shows the last player's games when the client is not running, with a button to start League. The rest is under Games and Progress.
+12. **Short review.** Plays only the deaths and mistakes of a recording, one after the other, or the same mistake across games.
+13. **Recurring mistakes.** The app remembers what went wrong in each ranked or normal game it followed, and shows what keeps coming back. Dying with over 1,300 gold can now be a goal.
+14. **Measured averages per rank and role.** You are compared with real ranked averages instead of rough estimates, for your own rank or one you pick in Settings, and the post-game ranking uses them too. Data: [Fogbreak](https://fogbreak.eu/numbers-by-rank/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (CS, vision, wards, kill participation, damage share; patch 26.24), [Facecheck.gg](https://facecheck.gg) (gold, KDA, deaths) and [METAsrc](https://www.metasrc.com) (wards cleared, objectives and damage taken, ranking only).
 
 ### Fixes to the original
 
@@ -34,14 +38,15 @@ Current version: **0.28.19**. The largest changes come first; see [Version histo
 
 ### Good to know
 
-- **Riot's rules.** Features that could break Riot's third-party policy are off and not shown anywhere: enemy spell and buff timers, enemy item alerts, recall, wave and ward advice, situational item advice, "buy next" prompts, the in-game level plan and tips, and badges and premade groups for other players. This is `IN_GAME_ADVICE` in `src/App.tsx`. The app is not approved or endorsed by Riot.
-- **Updates.** The in-app update check is off, as it would install the original over this fork. The build needs no signing key.
+- **Riot's rules.** In-game features that could break Riot's third-party policy are removed: enemy spell and buff timers, enemy item alerts, recall, wave and ward advice, situational item advice, "buy next" prompts, the in-game level plan and tips, and badges and premade groups for other players. The app is not approved or endorsed by Riot.
+- **Updates.** The original's in-app updater is removed, as it would install the original over this fork.
 - **Tests.** `cd src-tauri && cargo test`
 
 ### Version history
 
 | Version | Changes |
 |---|---|
+| **0.28.20** | New home screen that also works without the client, short review of deaths and mistakes, recurring mistakes, adjustable stats box, Start League button, measured averages per rank and role, fairer post-game ranking, unused code removed |
 | **0.28.19** | Enemy lane estimate from 0.28.18 removed; GitHub builds the Windows version only |
 | **0.28.18** | Pick advisor, likely enemy lanes, CS and gold per minute always on screen, build found when opened mid-game, waits for the login |
 | **0.28.17** | Tray icon on Windows: closing the window keeps the app running, or quits it (setting) |
@@ -225,10 +230,6 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Flash key (auto-detected from your recent games, or forced to D / F)
 - Overlay position selector (Off / Top-Left / Top-Right / Bottom-Left / Bottom-Right / Center)
 - All settings persisted across sessions
-
-### Auto-Update
-- Checks for new versions on startup via GitHub Releases
-- One-click update & restart from an in-app banner
 
 ---
 

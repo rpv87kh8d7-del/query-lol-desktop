@@ -1,6 +1,7 @@
 mod advisor;
 mod clip;
 mod config;
+mod launch;
 mod lcu;
 mod matchups;
 mod mistakes;
@@ -27,10 +28,6 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
     cfg.region = s.region.clone();
     cfg.auto_apply = s.auto_apply;
     cfg.tts_enabled = s.tts_enabled;
-    cfg.cue_objectives = s.cue_objectives;
-    cfg.cue_recall = s.cue_recall;
-    cfg.cue_wards = s.cue_wards;
-    cfg.cue_items = s.cue_items;
     cfg.cue_volume = s.cue_volume;
     cfg.gpu_encoder_failed = s.gpu_encoder_failed;
     cfg.video_encoder = s.video_encoder.clone();
@@ -38,12 +35,17 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
     cfg.match_found_notify = s.match_found_notify;
     cfg.close_to_tray = s.close_to_tray;
     cfg.live_stats = s.live_stats;
+    cfg.mini_stats = s.mini_stats.clone();
+    cfg.mini_position = s.mini_position.clone();
+    cfg.overlay_position = s.overlay_position.clone();
     cfg.flash_key = s.flash_key.clone();
+    cfg.compare_rank = s.compare_rank.clone();
     cfg.overlay_scale = s.overlay_scale;
     cfg.overlay_opacity = s.overlay_opacity;
     if let Some(puuid) = s.summoner_puuid.as_deref() {
         cfg.set_lp_history(puuid, s.lp_history.clone());
         cfg.set_goals(puuid, s.game_goal.clone(), s.goal_history.clone());
+        cfg.set_mistakes(puuid, s.mistake_history.clone());
     }
     // If puuid isn't known yet (rare: pre-connect save), don't touch lp buckets.
     config::save(app, &cfg);
@@ -54,28 +56,51 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
 /// customs and the Practice Tool would skew CS/min and vision.
 const GOAL_QUEUES: [i64; 5] = [420, 440, 400, 430, 490];
 
+/// What went wrong in a finished game, for the habits on the home screen. None
+/// for a remake.
+fn game_mistakes(stats: &models::PostGameStats) -> Option<config::GameMistakes> {
+    if stats.game_duration_secs < 300 || stats.game_id <= 0 { return None; }
+    let me = stats.teams.iter().flat_map(|t| t.players.iter()).find(|p| p.is_local)?;
+    Some(config::GameMistakes {
+        game_id: stats.game_id,
+        timestamp: now_ms(),
+        champion_id: me.champion_id,
+        mistakes: stats.mistakes.iter().map(|m| config::MistakeMark { kind: m.kind.clone(), time: m.time }).collect(),
+    })
+}
+
+fn remember_mistakes(history: &mut Vec<config::GameMistakes>, game: config::GameMistakes) {
+    if history.iter().any(|g| g.game_id == game.game_id) { return; }
+    history.push(game);
+    let excess = history.len().saturating_sub(config::MISTAKE_HISTORY_MAX);
+    history.drain(..excess);
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64
+}
+
 /// Checks the local player's game against the active goal. None when there
 /// is no local player or the game was a remake.
-fn evaluate_goal(goal: &config::GameGoal, stats: &models::PostGameStats, queue_id: i64) -> Option<config::GoalOutcome> {
+fn evaluate_goal(goal: &config::GameGoal, stats: &models::PostGameStats, queue_id: i64, followed: bool) -> Option<config::GoalOutcome> {
     if stats.game_duration_secs < 300 || stats.game_id <= 0 { return None; }
     let me = stats.teams.iter().flat_map(|t| t.players.iter()).find(|p| p.is_local)?;
     let mins = stats.game_duration_secs as f64 / 60.0;
     let round = |v: f64, decimals: i32| { let f = 10f64.powi(decimals); (v * f).round() / f };
     let value = match goal.metric.as_str() {
         "deaths" => me.deaths as f64,
+        // From the live trace: only known for a game followed throughout.
+        "unspent_gold" if followed => stats.mistakes.iter().filter(|m| m.kind == "unspent_gold").count() as f64,
         "cs_min" => round(me.cs as f64 / mins, 1),
         "vision_min" => round(me.vision_score as f64 / mins, 2),
         "kp" => round(me.kill_participation * 100.0, 0),
         "damage_share" => round(me.damage_share * 100.0, 0),
         _ => return None,
     };
-    let met = if goal.metric == "deaths" { value <= goal.target } else { value >= goal.target };
+    let met = if matches!(goal.metric.as_str(), "deaths" | "unspent_gold") { value <= goal.target } else { value >= goal.target };
     Some(config::GoalOutcome {
         game_id: stats.game_id,
-        timestamp: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64,
+        timestamp: now_ms(),
         metric: goal.metric.clone(),
         target: goal.target,
         value,
@@ -99,6 +124,25 @@ fn detect_flash_key(history: &[models::MatchHistoryEntry]) -> Option<String> {
     if on_d * 3 >= (on_d + on_f) * 2 { Some("D".into()) }
     else if on_f * 3 >= (on_d + on_f) * 2 { Some("F".into()) }
     else { None }
+}
+
+fn remember_player(app: &tauri::AppHandle, s: &AppState) {
+    let Some(puuid) = s.summoner_puuid.clone() else { return };
+    if s.match_history.is_empty() { return; }
+    config::save_last_player(app, &config::LastPlayer {
+        puuid, name: s.summoner_name.clone(), ranked: s.ranked.clone(), match_history: s.match_history.clone(),
+    });
+}
+
+/// Shows the last player's own games until the client is there.
+fn restore_player(s: &mut AppState, cfg: &config::UserConfig, last: config::LastPlayer) {
+    s.lp_history = cfg.lp_history_for(&last.puuid);
+    (s.game_goal, s.goal_history) = cfg.goals_for(&last.puuid);
+    s.mistake_history = cfg.mistakes_for(&last.puuid);
+    s.summoner_puuid = Some(last.puuid);
+    s.summoner_name = last.name;
+    s.ranked = last.ranked;
+    set_match_history(s, last.match_history);
 }
 
 fn set_match_history(s: &mut AppState, history: Vec<models::MatchHistoryEntry>) {
@@ -431,12 +475,6 @@ async fn reveal_clip(path: String, app_handle: tauri::AppHandle) -> Result<(), S
     app_handle.opener().reveal_item_in_dir(&path).map_err(|e| e.to_string())
 }
 
-/// Spike helper: lists capturable windows, to confirm the game window's name.
-#[tauri::command]
-async fn list_capture_windows() -> Result<Vec<recorder::CaptureWindow>, String> {
-    tokio::task::spawn_blocking(recorder::list_windows).await.map_err(|e| e.to_string())?
-}
-
 #[tauri::command]
 async fn get_state(state: tauri::State<'_, SharedState>) -> Result<AppState, String> {
     Ok(state.lock().await.clone())
@@ -490,12 +528,16 @@ async fn watcher_loop(state: SharedState, app_handle: tauri::AppHandle) {
                         let switched = s.summoner_puuid.as_ref() != Some(puuid);
                         s.summoner_puuid = Some(puuid.clone());
                         if switched {
+                            // Not another account's games.
+                            s.match_history.clear();
+                            s.ranked = None;
                             let cfg = config::load(&app_handle);
                             let history = cfg.lp_history_for(puuid);
                             s.lp_history = history;
                             let (goal, goal_history) = cfg.goals_for(puuid);
                             s.game_goal = goal;
                             s.goal_history = goal_history;
+                            s.mistake_history = cfg.mistakes_for(puuid);
                             // Persist the migration so the next account
                             // that logs in doesn't inherit the legacy bucket.
                             if !cfg.legacy_lp_history.is_empty() && !cfg.accounts.contains_key(puuid) {
@@ -527,6 +569,7 @@ async fn watcher_loop(state: SharedState, app_handle: tauri::AppHandle) {
                         }
                         s.ranked = Some(ranked);
                     }
+                    remember_player(&app_handle, &s);
                     let _ = app_handle.emit("app-state-changed", s.clone());
                     log::info!("Connected to LCU");
                     break creds;
@@ -1329,7 +1372,6 @@ async fn poll_loop(
                                 }
                             }
                         }
-                        let has_goal = s.game_goal.is_some();
                         drop(s);
                         // No snapshots (app started mid-game, or Live Client
                         // Data never answered) means an empty chart. The LCU
@@ -1346,27 +1388,32 @@ async fn poll_loop(
                                 Err(e) => log::info!("Gold timeline not ready yet: {}", e),
                             }
                         }
-                        let current_queue = if has_goal {
-                            lcu::get_current_queue(&creds).await.map(|(id, _)| id).unwrap_or(0)
-                        } else {
-                            0
-                        };
+                        let current_queue = lcu::get_current_queue(&creds).await.map(|(id, _)| id).unwrap_or(0);
                         let mut s = state.lock().await;
                         s.status = ConnectionStatus::PostGame;
                         stats.mistakes = detect_mistakes(&s);
                         timeline_backfill_tries = 0;
-                        // Check the game against the active goal. The queue comes
-                        // from the gameflow session, falling back to the one seen
-                        // when the game started in case it is gone by EndOfGame.
+                        // The queue comes from the gameflow session, falling back
+                        // to the one seen when the game started in case it is gone
+                        // by EndOfGame.
+                        let queue_id = if current_queue > 0 {
+                            current_queue
+                        } else {
+                            s.live_game.as_ref().map(|g| g.queue_id).unwrap_or(0)
+                        };
+                        let followed = s.live_game.as_ref().and_then(|g| g.live_data.as_ref())
+                            .is_some_and(|ld| mistakes::covers(&ld.trace, stats.game_duration_secs));
+                        if followed && GOAL_QUEUES.contains(&queue_id) {
+                            if let Some(game) = game_mistakes(&stats) {
+                                remember_mistakes(&mut s.mistake_history, game);
+                                save_config(&app_handle, &s);
+                            }
+                        }
+                        // Check the game against the active goal.
                         if let Some(goal) = s.game_goal.clone() {
-                            let queue_id = if current_queue > 0 {
-                                current_queue
-                            } else {
-                                s.live_game.as_ref().map(|g| g.queue_id).unwrap_or(0)
-                            };
                             let seen = s.goal_history.iter().any(|o| o.game_id == stats.game_id);
                             if GOAL_QUEUES.contains(&queue_id) && !seen {
-                                if let Some(outcome) = evaluate_goal(&goal, &stats, queue_id) {
+                                if let Some(outcome) = evaluate_goal(&goal, &stats, queue_id, followed) {
                                     log::info!("Goal {} {}: {} ({})", outcome.metric, outcome.target, outcome.value, if outcome.met { "met" } else { "missed" });
                                     s.goal_history.push(outcome);
                                     let excess = s.goal_history.len().saturating_sub(config::GOAL_HISTORY_MAX);
@@ -1485,6 +1532,7 @@ async fn poll_loop(
 
                     s.ranked = Some(ranked);
                 }
+                remember_player(&app_handle, &s);
                 let _ = app_handle.emit("app-state-changed", s.clone());
             }
         }
@@ -1632,6 +1680,49 @@ async fn set_live_stats(
     Ok(())
 }
 
+/// What the small in-game box shows, and where.
+#[tauri::command]
+async fn set_mini_box(
+    stats: Vec<String>,
+    position: String,
+    state: tauri::State<'_, SharedState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    // In the fixed order, whatever order they were picked in.
+    let stats: Vec<String> = config::MINI_STATS.iter()
+        .filter(|k| stats.iter().any(|s| s == *k))
+        .map(|k| k.to_string())
+        .collect();
+    if stats.is_empty() {
+        return Err("Pick at least one".to_string());
+    }
+    if position != "same" && !config::OVERLAY_POSITIONS.contains(&position.as_str()) {
+        return Err(format!("Invalid position: {}", position));
+    }
+    let mut s = state.lock().await;
+    s.mini_stats = stats;
+    s.mini_position = position;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    move_overlay(&app_handle, &s)
+}
+
+#[tauri::command]
+async fn set_compare_rank(
+    rank: String,
+    state: tauri::State<'_, SharedState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    if rank != "own" && !config::TIERS.contains(&rank.as_str()) {
+        return Err(format!("Invalid rank: {}", rank));
+    }
+    let mut s = state.lock().await;
+    s.compare_rank = rank;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_flash_key(
     key: String,
@@ -1675,22 +1766,12 @@ async fn set_game_goal(
     Ok(())
 }
 
+/// `test` plays even while the cues are off.
 #[tauri::command]
-async fn speak(
-    text: String,
-    kind: String,
-    state: tauri::State<'_, SharedState>,
-) -> Result<(), String> {
+async fn speak(text: String, test: Option<bool>, state: tauri::State<'_, SharedState>) -> Result<(), String> {
     let (enabled, volume) = {
         let s = state.lock().await;
-        let on = match kind.as_str() {
-            "objective" => s.cue_objectives,
-            "recall" => s.cue_recall,
-            "ward" => s.cue_wards,
-            "item" => s.cue_items,
-            _ => true,
-        };
-        (s.tts_enabled && on, s.cue_volume)
+        (s.tts_enabled || test == Some(true), s.cue_volume)
     };
     if enabled {
         tts::speak(&text, volume);
@@ -1698,22 +1779,13 @@ async fn speak(
     Ok(())
 }
 
-/// Which voice cues are spoken, and how loud (0-100).
 #[tauri::command]
-async fn set_voice_cues(
-    objectives: bool,
-    recall: bool,
-    wards: bool,
-    items: bool,
+async fn set_cue_volume(
     volume: u8,
     state: tauri::State<'_, SharedState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
     let mut s = state.lock().await;
-    s.cue_objectives = objectives;
-    s.cue_recall = recall;
-    s.cue_wards = wards;
-    s.cue_items = items;
     s.cue_volume = volume.min(100);
     let _ = app_handle.emit("app-state-changed", s.clone());
     save_config(&app_handle, &s);
@@ -1826,6 +1898,19 @@ async fn view_match_details(
     s.viewing_past_match = true;
     let _ = app_handle.emit("app-state-changed", s.clone());
     Ok(())
+}
+
+#[tauri::command]
+async fn launch_league() -> Result<(), String> {
+    launch::league()
+}
+
+/// The scoreboard of a past game, without opening it: the home screen ranks
+/// the players with it.
+#[tauri::command]
+async fn get_match_scoreboard(game_id: i64) -> Result<models::PostGameStats, String> {
+    let creds = lcu::read_lockfile().ok_or("League client not found")?;
+    lcu::get_match_details(&creds, game_id).await
 }
 
 /// All matchup notes, keyed "{myChampionId}:{enemyChampionId}".
@@ -2024,15 +2109,33 @@ async fn set_overlay_position(
     state: tauri::State<'_, SharedState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    state.lock().await.overlay_position = position.clone();
-    if position == "off" {
-        show_overlay(&app_handle, false);
-        return Ok(());
+    if position != "off" && !config::OVERLAY_POSITIONS.contains(&position.as_str()) {
+        return Err(format!("Invalid position: {}", position));
     }
-    if let Some(window) = app_handle.get_webview_window("overlay") {
-        place_overlay(&window, &position)?;
+    let mut s = state.lock().await;
+    s.overlay_position = position;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    // `overlay_loop` hides it when it is turned off.
+    move_overlay(&app_handle, &s)
+}
+
+/// Whether the window holds the whole TAB overlay rather than the small box.
+static OVERLAY_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where the overlay window belongs for what it is showing.
+fn overlay_spot<'a>(full: bool, overlay: &'a str, mini: &'a str) -> &'a str {
+    match (full, overlay, mini) {
+        (false, _, m) if m != "same" => m,
+        (_, "off", _) => "top-left",
+        (_, o, _) => o,
     }
-    Ok(())
+}
+
+fn move_overlay(app_handle: &tauri::AppHandle, s: &AppState) -> Result<(), String> {
+    let Some(window) = app_handle.get_webview_window("overlay") else { return Ok(()) };
+    let full = OVERLAY_FULL.load(std::sync::atomic::Ordering::Relaxed);
+    place_overlay(&window, overlay_spot(full, &s.overlay_position, &s.mini_position))
 }
 
 /// Called by the overlay with the height of its content, so the window fits
@@ -2059,11 +2162,8 @@ async fn fit_overlay(
     }
     window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w, h)))
         .map_err(|e| format!("Failed to resize overlay: {}", e))?;
-    let position = state.lock().await.overlay_position.clone();
-    if position != "off" {
-        place_overlay(&window, &position)?;
-    }
-    Ok(())
+    let s = state.lock().await;
+    move_overlay(&app_handle, &s)
 }
 
 fn show_overlay(app_handle: &tauri::AppHandle, visible: bool) {
@@ -2124,16 +2224,19 @@ async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-        let (on, stats) = {
+        // The TAB overlay and the small box are turned on and off apart.
+        let (tabbed, stats) = {
             let s = state.lock().await;
+            let in_game = s.status == ConnectionStatus::InGame;
             let playing = s.live_game.as_ref().is_some_and(|g| g.live_data.is_some());
-            (s.status == ConnectionStatus::InGame && s.overlay_position != "off", s.live_stats && playing)
+            (in_game && s.overlay_position != "off", in_game && s.live_stats && playing)
         };
+        let on = tabbed || stats;
         if on && (stats || cfg!(target_os = "windows")) && front_checked.is_none_or(|t| t.elapsed() >= front_every) {
             front = game_in_front().await;
             front_checked = Some(std::time::Instant::now());
         }
-        let tab = on && device_state.as_ref().is_some_and(|d| d.get_keys().contains(&Keycode::Tab));
+        let tab = tabbed && device_state.as_ref().is_some_and(|d| d.get_keys().contains(&Keycode::Tab));
         let want = if !on {
             None
         } else if tab && (front || !cfg!(target_os = "windows")) {
@@ -2149,6 +2252,7 @@ async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
         if let Some(full) = want {
             if want != shown || told.elapsed() >= std::time::Duration::from_secs(1) {
                 told = std::time::Instant::now();
+                OVERLAY_FULL.store(full, std::sync::atomic::Ordering::Relaxed);
                 let _ = app_handle.emit("overlay-full", full);
             }
         }
@@ -2234,9 +2338,7 @@ pub fn run() {
     });
     let builder = builder
         .manage(recorder::SharedRecorder::default())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init());
+        .plugin(tauri_plugin_opener::init());
     // macOS notifies through osascript (see `notify`); Windows uses the plugin.
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_notification::init());
@@ -2263,12 +2365,15 @@ pub fn run() {
             set_match_found_notify,
             set_close_to_tray,
             set_live_stats,
+            set_mini_box,
+            get_match_scoreboard,
+            launch_league,
             set_flash_key,
+            set_compare_rank,
             set_game_goal,
             speak,
-            set_voice_cues,
+            set_cue_volume,
             set_video_encoder,
-            list_capture_windows,
             set_record_games,
             list_recordings,
             set_recording_kept,
@@ -2302,10 +2407,6 @@ pub fn run() {
                 s.region = cfg.region;
                 s.auto_apply = cfg.auto_apply;
                 s.tts_enabled = cfg.tts_enabled;
-                s.cue_objectives = cfg.cue_objectives;
-                s.cue_recall = cfg.cue_recall;
-                s.cue_wards = cfg.cue_wards;
-                s.cue_items = cfg.cue_items;
                 s.cue_volume = cfg.cue_volume;
                 s.gpu_encoder_failed = cfg.gpu_encoder_failed;
                 s.video_encoder = cfg.video_encoder;
@@ -2313,6 +2414,9 @@ pub fn run() {
                 s.match_found_notify = cfg.match_found_notify;
                 s.close_to_tray = cfg.close_to_tray;
                 s.live_stats = cfg.live_stats;
+                s.mini_stats = cfg.mini_stats;
+                s.mini_position = cfg.mini_position;
+                s.overlay_position = cfg.overlay_position;
                 #[cfg(target_os = "windows")]
                 {
                     tray::set_keep(cfg.close_to_tray);
@@ -2322,11 +2426,15 @@ pub fn run() {
                 }
                 s.recording_permission = recorder::has_permission();
                 s.flash_key = cfg.flash_key;
+                s.compare_rank = cfg.compare_rank;
                 s.overlay_scale = clamp_overlay_scale(cfg.overlay_scale);
                 s.overlay_opacity = clamp_overlay_opacity(cfg.overlay_opacity);
-                // lp_history stays empty until the watcher learns the active
-                // puuid; at that point we hydrate from the right bucket.
-                s.lp_history = vec![];
+                // Everything of an account waits for the client, unless the
+                // last player is known; the watcher corrects it on login.
+                if let Some(last) = config::load_last_player(app.handle()) {
+                    let cfg = config::load(app.handle());
+                    restore_player(&mut s, &cfg, last);
+                }
             }
 
             // Spawn auto-reconnect watcher
@@ -2355,5 +2463,58 @@ mod build_retry_tests {
     fn the_wait_doubles_up_to_half_a_minute() {
         let waits: Vec<u64> = (0..6).map(|n| super::build_retry_delay(n).as_secs()).collect();
         assert_eq!(waits, [3, 6, 12, 24, 30, 30]);
+    }
+}
+
+#[cfg(test)]
+mod habit_tests {
+    use super::*;
+
+    fn stats(deaths: i64, unspent: usize) -> models::PostGameStats {
+        let me = models::PostGamePlayer { champion_id: 86, is_local: true, deaths, ..Default::default() };
+        let gold = models::Mistake { time: 600.0, kind: "unspent_gold".into(), ..Default::default() };
+        models::PostGameStats {
+            teams: vec![models::PostGameTeam { players: vec![me], ..Default::default() }],
+            game_duration_secs: 1800, game_id: 7, mistakes: vec![gold; unspent], ..Default::default()
+        }
+    }
+
+    #[test]
+    fn unspent_gold_is_judged_only_when_the_game_was_followed() {
+        let goal = config::GameGoal { metric: "unspent_gold".into(), target: 1.0 };
+        assert!(evaluate_goal(&goal, &stats(5, 0), 420, false).is_none());
+        assert!(evaluate_goal(&goal, &stats(5, 1), 420, true).unwrap().met);
+        assert!(!evaluate_goal(&goal, &stats(5, 2), 420, true).unwrap().met);
+    }
+
+    #[test]
+    fn a_game_is_remembered_once_and_old_ones_go() {
+        let mut history = vec![];
+        let game = game_mistakes(&stats(5, 2)).unwrap();
+        assert_eq!(game.mistakes.len(), 2);
+        remember_mistakes(&mut history, game.clone());
+        remember_mistakes(&mut history, game.clone());
+        assert_eq!(history.len(), 1);
+        for id in 100..200 { remember_mistakes(&mut history, config::GameMistakes { game_id: id, ..game.clone() }); }
+        assert_eq!((history.len(), history[0].game_id), (config::MISTAKE_HISTORY_MAX, 150));
+    }
+
+    #[test]
+    fn the_last_player_comes_back_with_their_goal() {
+        let mut cfg = config::UserConfig::default();
+        cfg.set_goals("me", Some(config::GameGoal { metric: "deaths".into(), target: 5.0 }), vec![]);
+        cfg.set_goals("other", None, vec![]);
+        let mut s = AppState::default();
+        restore_player(&mut s, &cfg, config::LastPlayer { puuid: "me".into(), name: Some("Me".into()), ranked: None, match_history: vec![] });
+        assert_eq!((s.status == ConnectionStatus::Disconnected, s.summoner_name.as_deref()), (true, Some("Me")));
+        assert_eq!(s.game_goal.unwrap().target, 5.0);
+    }
+
+    #[test]
+    fn the_small_box_has_a_place_of_its_own() {
+        assert_eq!(overlay_spot(false, "top-right", "same"), "top-right");
+        assert_eq!(overlay_spot(false, "top-right", "bottom-left"), "bottom-left");
+        assert_eq!(overlay_spot(true, "top-right", "bottom-left"), "top-right");
+        assert_eq!(overlay_spot(false, "off", "same"), "top-left");
     }
 }

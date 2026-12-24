@@ -23,8 +23,7 @@
 }
 .rec-btn:active:not(:disabled) { transform: translateY(1px); }
 .rec-btn:disabled { opacity: .35; cursor: default; }
-.rec-btn:focus-visible, .rec-chip:focus-visible, .rec-mk:focus-visible, .rec-row:focus-visible,
-.rec-card-thumb:focus-visible, .rec-tile-thumb:focus-visible, .rec-pill:focus-visible {
+.rec-btn:focus-visible, .rec-mk:focus-visible, .rec-row:focus-visible, .rec-card-thumb:focus-visible, .rec-tile-thumb:focus-visible, .rec-pill:focus-visible {
   outline: 2px solid var(--accent-gold); outline-offset: 2px;
 }
 .rec-btn-quiet { height: 34px; padding: 0 12px; border-color: var(--border); color: var(--text-secondary); font-size: 12px; }
@@ -60,7 +59,7 @@
 /* Mistakes (mistakes.rs): a red triangle, a shape no other marker uses. On the
    track they sit a row lower so one at the same time as a death stays visible. */
 .rec-mk-mistake { border-radius: 0; background: var(--rec-mistake); clip-path: polygon(50% 4%, 100% 96%, 0 96%); }
-.rec-track-mk.rec-mk-mistake, .rec-strip-mk.rec-mk-mistake { width: 13px; height: 12px; }
+.rec-track-mk.rec-mk-mistake { width: 13px; height: 12px; }
 .rec-track-mk:not(.rec-mk-mistake) { top: 9px; }
 .rec-track-mk.rec-mk-mistake { top: 20px; }
 
@@ -90,46 +89,15 @@
   transition: transform .2s ease, background .2s ease;
 }
 .rec-card-thumb:hover .rec-thumb-play { transform: translate(-50%, -50%) scale(1.06); background: rgba(200,155,60,.97); }
-.rec-thumb-foot { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; gap: 8px; align-items: center; }
-.rec-thumb-caption { color: var(--text-primary); font-size: 12px; font-weight: 600; text-shadow: 0 1px 3px rgba(0,0,0,.8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .rec-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-.rec-eyebrow { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; color: var(--accent-gold); }
-.rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-red); box-shadow: 0 0 0 3px rgba(232,64,87,.18); }
-.rec-card-title { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.2px; color: var(--text-primary); }
 .rec-meta { font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.rec-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.rec-chip {
-  display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 999px; cursor: pointer;
-  background: #0c1219; border: 1px solid var(--border); color: var(--text-primary); font: 500 12px Inter, sans-serif;
-  transition: border-color .15s ease;
-}
-.rec-chip:hover { border-color: var(--rec-line-strong); }
-.rec-chip-time { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-
-.rec-strip { margin-top: auto; }
-.rec-strip-track { position: relative; height: 26px; }
-.rec-strip-line { position: absolute; left: 0; right: 0; top: 12px; height: 2px; border-radius: 2px; background: var(--border); }
-.rec-strip-mk { position: absolute; top: 13px; translate: -50% -50%; cursor: pointer; box-shadow: 0 0 0 3px #0f161e; transition: scale .15s ease; }
-.rec-strip-mk:hover { scale: 1.3; }
-.rec-strip-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-
-.rec-card-actions { width: 200px; flex: none; display: flex; flex-direction: column; gap: 10px; justify-content: center; }
 .rec-watch { height: 46px; background: var(--accent-gold); color: #0a0e13; font-size: 14px; font-weight: 700; }
 .rec-watch:hover { background: #dcae4e; }
 .rec-keep { height: 44px; border-color: var(--rec-line-strong); }
 .rec-keep:hover { border-color: var(--accent-gold); color: var(--text-primary); }
 .rec-keep.is-kept { background: rgba(200,155,60,.12); border-color: rgba(200,155,60,.55); color: #e0b85a; }
 .rec-keep-compact { width: 34px; height: 34px; border-radius: 8px; border-color: var(--border); color: var(--text-secondary); flex: none; }
-.rec-ghost { height: 44px; border-color: var(--border); color: var(--text-secondary); }
-.rec-ghost:hover { border-color: var(--accent-red); color: #ff6b80; }
-.rec-confirm {
-  display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 9px;
-  border: 1px solid rgba(232,64,87,.45); background: rgba(232,64,87,.08); font-size: 12px; line-height: 1.4; color: var(--text-primary);
-}
-.rec-confirm-row { display: flex; gap: 6px; }
-.rec-confirm-row .rec-btn { flex: 1; height: 32px; font-size: 12px; border-radius: 7px; }
-.rec-retention { font-size: 11px; line-height: 1.45; color: var(--rec-text-3); text-align: center; padding: 0 4px; }
 
 .rec-card-compact { align-items: center; gap: 16px; padding: 12px; }
 .rec-card-compact .rec-card-thumb { width: 168px; }
@@ -170,6 +138,18 @@
 
 .rec-player-body { flex: 1; min-height: 0; display: flex; gap: 20px; padding: 20px 24px; }
 .rec-player-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+
+/* Short review: what is playing now, above the video. */
+.rec-review { flex: none; display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.rec-review-count { flex: none; margin-right: 6px; font-size: 15px; font-weight: 700; color: var(--accent-gold-text); font-variant-numeric: tabular-nums; }
+.rec-review-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; color: var(--text-secondary); }
+.rec-review-text strong { font-size: 15px; font-weight: 700; color: var(--text-primary); }
+.rec-review-text span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rec-review-done { flex-direction: column; gap: 14px; font-size: 15px; font-weight: 600; }
+.rec-review-done > div { display: flex; gap: 10px; }
+.rec-review-done .rec-btn { height: 38px; padding: 0 16px; font-size: 13px; }
+.rec-review-band { position: absolute; top: 0; bottom: 0; background: rgba(200, 155, 60, .22); pointer-events: none; }
+.rec-btn.rec-review-btn { height: 36px; font-size: 13px; }
 
 .rec-stage {
   position: relative; flex: 1 1 auto; min-height: 0; border-radius: 12px; overflow: hidden;
@@ -370,14 +350,11 @@
 @media (max-width: 1100px) {
   .rec-card { flex-wrap: wrap; }
   .rec-card-thumb { width: 100%; max-width: 480px; }
-  .rec-card-actions { width: 100%; flex-direction: row; flex-wrap: wrap; }
-  .rec-card-actions > .rec-btn { flex: 1 1 140px; }
-  .rec-retention { width: 100%; }
   .rec-side { width: 260px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .rec-card, .rec-player, .rec-toast, .rec-live-dot { animation: none; }
-  .rec-tile, .rec-btn, .rec-chip { transition: none; }
+  .rec-tile, .rec-btn { transition: none; }
 }
 
 /* Shown on the stage when the video file can't be loaded. */

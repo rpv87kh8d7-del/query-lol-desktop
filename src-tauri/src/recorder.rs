@@ -12,6 +12,7 @@ use crate::models::{GoldDiffPoint, KeyMoment, MatchHistoryEntry, Mistake, Record
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptureWindow {
     pub window_id: u32,
@@ -473,15 +474,12 @@ mod imp;
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod imp {
-    use super::{CaptureWindow, RecordingResult};
+    use super::RecordingResult;
     use std::path::Path;
 
 
     pub struct Recorder;
 
-    pub fn list_windows() -> Result<Vec<CaptureWindow>, String> {
-        Err("recording is only implemented on macOS".into())
-    }
     pub fn has_permission() -> bool {
         false
     }
@@ -516,7 +514,7 @@ mod imp {
     }
 }
 
-pub use imp::{has_permission, list_windows, media_duration, request_permission, Recorder};
+pub use imp::{has_permission, media_duration, request_permission, Recorder};
 
 /// Whether this platform can record. The UI hides the setting elsewhere.
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));

@@ -73,6 +73,16 @@ fn thousands(n: f64) -> String {
     out
 }
 
+/// Whether the trace follows nearly the whole game. When the app was opened
+/// halfway, "no mistakes" would only mean that nobody was looking.
+pub fn covers(trace: &[TraceSample], duration_secs: i64) -> bool {
+    let followed: f64 = trace.windows(2)
+        .map(|w| w[1].t - w[0].t)
+        .filter(|d| (0.0..=MAX_SAMPLE_GAP).contains(d))
+        .sum();
+    duration_secs > 0 && followed >= duration_secs as f64 * 0.85
+}
+
 /// `deaths`: game times of the local player's deaths, from the event feed
 /// (exact). Falls back to the trace's alive→dead transitions when the feed
 /// named nobody we could match. `position` is the Live Client position
@@ -345,5 +355,16 @@ mod tests {
         let tr: Vec<_> = trace(0, 2400, |t| TraceSample { ward_score: 0.0, ..quiet(t) })
             .into_iter().filter(|s| s.t < 1300.0 || s.t > 2395.0).collect();
         assert!(detect(&tr, &[], "BOTTOM", "CLASSIC").iter().all(|m| m.kind != "no_vision"));
+    }
+
+    #[test]
+    fn a_game_joined_halfway_is_not_covered() {
+        let from = |t0: i64| (t0..1800).map(|t| TraceSample { t: t as f64, ..Default::default() }).collect::<Vec<_>>();
+        assert!(covers(&from(5), 1800));
+        assert!(!covers(&from(900), 1800));
+        // Lost for ten minutes in the middle.
+        let holed: Vec<_> = from(0).into_iter().filter(|s| s.t < 600.0 || s.t > 1200.0).collect();
+        assert!(!covers(&holed, 1800));
+        assert!(!covers(&[], 1800));
     }
 }

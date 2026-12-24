@@ -85,10 +85,6 @@ pub struct AppState {
     pub aram_bench: Vec<AramBenchChampion>,
     pub auto_apply: bool,
     pub tts_enabled: bool,
-    pub cue_objectives: bool,
-    pub cue_recall: bool,
-    pub cue_wards: bool,
-    pub cue_items: bool,
     pub cue_volume: u8,
     /// "auto" | "gpu" | "cpu" (Windows).
     pub video_encoder: String,
@@ -103,17 +99,20 @@ pub struct AppState {
     pub close_to_tray: bool,
     /// CS and gold per minute stay on screen during the game.
     pub live_stats: bool,
+    pub mini_stats: Vec<String>,
+    pub mini_position: String,
     pub recording_supported: bool,
     /// Screen Recording permission granted (macOS). Rechecked while the
     /// setting is on, since the user grants it in System Settings.
     pub recording_permission: bool,
     pub recording: RecordingStatus,
     pub region: String,
-    #[serde(skip)]
     pub overlay_position: String,
     /// "auto" | "D" | "F" | "off". Which key Flash goes on when we apply
     /// spells; OP.GG reports the most common order, which is not the user's.
     pub flash_key: String,
+    /// "own" or a tier (`config::TIERS`).
+    pub compare_rank: String,
     /// What "auto" resolved to from match history (None = no clear habit).
     pub flash_key_detected: Option<String>,
     /// How the build was adjusted for the lane opponent (None until one is
@@ -123,6 +122,7 @@ pub struct AppState {
     /// the current account (hydrated with `lp_history`).
     pub game_goal: Option<crate::config::GameGoal>,
     pub goal_history: Vec<crate::config::GoalOutcome>,
+    pub mistake_history: Vec<crate::config::GameMistakes>,
     /// Items against the enemy team for the item set; reset when the
     /// champion changes.
     pub team_items: Option<TeamItems>,
@@ -133,7 +133,7 @@ pub struct AppState {
 
 // --- Post-game stats ---
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PostGameStats {
     pub teams: Vec<PostGameTeam>,
     pub game_duration_secs: i64,
@@ -178,7 +178,7 @@ pub struct DeathImpact {
     pub gold_swing: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PostGameTeam {
     pub is_winner: bool,
     pub players: Vec<PostGamePlayer>,
@@ -188,7 +188,7 @@ pub struct PostGameTeam {
     pub avg_vision: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PostGamePlayer {
     pub champion_id: i64,
     pub summoner_name: String,
@@ -288,10 +288,6 @@ impl Default for AppState {
             aram_bench: vec![],
             auto_apply: true,
             tts_enabled: false,
-            cue_objectives: true,
-            cue_recall: true,
-            cue_wards: true,
-            cue_items: true,
             cue_volume: 100,
             video_encoder: "auto".to_string(),
             gpu_encoder_failed: false,
@@ -299,16 +295,20 @@ impl Default for AppState {
             match_found_notify: true,
             close_to_tray: true,
             live_stats: true,
+            mini_stats: vec!["cs_min".to_string(), "gold_min".to_string()],
+            mini_position: "same".to_string(),
             recording_supported: crate::recorder::SUPPORTED,
             recording_permission: false,
             recording: RecordingStatus::default(),
             region: "euw".to_string(),
             overlay_position: "top-left".to_string(),
             flash_key: "auto".to_string(),
+            compare_rank: "own".to_string(),
             flash_key_detected: None,
             matchup: None,
             game_goal: None,
             goal_history: vec![],
+            mistake_history: vec![],
             team_items: None,
             overlay_scale: 1.0,
             overlay_opacity: 0.9,
@@ -751,7 +751,7 @@ pub struct MatchHistoryEntry {
     #[serde(default)]
     pub position: String, // TOP / JUNGLE / MIDDLE / BOTTOM / UTILITY (empty if unknown)
     #[serde(default)]
-    pub team_id: i64, // 100 / 200 — the queried player's side; used for premade detection
+    pub team_id: i64, // 100 / 200 — the queried player's side
     #[serde(default)]
     pub spell_ids: [i64; 2], // [D, F] as the player had them bound
 }
@@ -816,13 +816,12 @@ pub struct LiveGamePlayer {
     pub rank: String,
     pub puuid: String,
     pub position: String,
-    pub smurf: Option<SmurfAnalysis>,
     // Ranked stats
     pub ranked_wins: i64,
     pub ranked_losses: i64,
     pub ranked_win_rate: f64,
-    // Recent form
-    pub streak: i32,          // positive = win streak, negative = loss streak
+    /// Wins in a row; negative for losses.
+    pub streak: i32,
     // Stats on current champion
     pub champ_games: i32,
     pub champ_wins: i32,
@@ -831,15 +830,6 @@ pub struct LiveGamePlayer {
     /// fetched, so champ_games == 0 says nothing about a first time.
     #[serde(default)]
     pub history_games: i32,
-    // Premade detection: same non-zero id = inferred party (duo/trio) within the team.
-    // None = no premade signal. Assigned per team from shared recent match history.
-    #[serde(default)]
-    pub premade_group: Option<u8>,
-    /// Positive playstyle badges from their recent games ("Farmer", "Vision",
-    /// ...). Riot's policy allows honouring players, not labels that could
-    /// lead to negative preconceptions, so there are no negative badges.
-    #[serde(default)]
-    pub badges: Vec<String>,
     /// This is you. Set from your summoner id, PUUID, name or locked-in
     /// champion, and corrected from the game's own data once it runs.
     #[serde(default)]
@@ -933,12 +923,3 @@ pub struct GameEvent {
     pub label: String,       // human-readable description
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SmurfAnalysis {
-    pub score: u8,
-    pub account_level: i64,
-    pub games_played: i64,
-    pub win_rate: f64,
-    pub avg_kda: f64,
-    pub unique_champions: i64,
-}

@@ -1201,219 +1201,6 @@ pub async fn get_player_ranked_stats(creds: &LcuCredentials, puuid: &str) -> (St
     (String::new(), 0, 0)
 }
 
-/// Fetch account level by puuid.
-pub async fn get_account_level(creds: &LcuCredentials, puuid: &str) -> i64 {
-    let client = lcu_client();
-    let url = lcu_url(creds, &format!("/lol-summoner/v2/summoners/puuid/{}", puuid));
-    let resp = match client.get(&url).header("Authorization", auth_header(&creds.password)).send().await {
-        Ok(r) => r,
-        Err(_) => return 0,
-    };
-    let raw: serde_json::Value = match resp.json().await {
-        Ok(v) => v,
-        Err(_) => return 0,
-    };
-    raw.get("summonerLevel").and_then(|v| v.as_i64()).unwrap_or(0)
-}
-
-/// Calculate smurf score (0-100) from account signals.
-/// Summoner's Rift queues with lanes (ranked solo/flex, normals, quickplay).
-const BADGE_QUEUES: [i64; 5] = [420, 440, 400, 430, 490];
-/// Games needed before a player gets any badge.
-const BADGE_MIN_GAMES: usize = 5;
-const BADGE_MAX: usize = 3;
-
-/// Positive playstyle badges from a player's recent Summoner's Rift games,
-/// strongest first, at most three. Each compares a per-minute average with a
-/// bar for the role the player mostly played, so a support is not judged on
-/// farm and a jungler not on lane CS. Only positive badges: Riot's policy
-/// allows honouring players, not labels that could lead to negative
-/// preconceptions about them.
-pub fn playstyle_badges(matches: &[MatchHistoryEntry]) -> Vec<String> {
-    let games: Vec<&MatchHistoryEntry> = matches.iter()
-        .filter(|m| BADGE_QUEUES.contains(&m.queue_id) && m.duration_secs > 300)
-        .collect();
-    if games.len() < BADGE_MIN_GAMES {
-        return vec![];
-    }
-    // Main role: the position played most.
-    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for g in &games {
-        if !g.position.is_empty() {
-            *counts.entry(g.position.as_str()).or_default() += 1;
-        }
-    }
-    let role = counts.iter().max_by_key(|(_, n)| **n).map(|(r, _)| r.to_string()).unwrap_or_default();
-    let support = role == "UTILITY";
-    let jungle = role == "JUNGLE";
-
-    let n = games.len() as f64;
-    let per_min = |f: &dyn Fn(&MatchHistoryEntry) -> f64| -> f64 {
-        games.iter().map(|g| f(g) / (g.duration_secs as f64 / 60.0)).sum::<f64>() / n
-    };
-    let cs = per_min(&|g| g.cs as f64);
-    let vision = per_min(&|g| g.vision_score as f64);
-    let kills = per_min(&|g| g.kills as f64);
-    let assists = per_min(&|g| g.assists as f64);
-    let deaths = per_min(&|g| g.deaths as f64);
-    let damage = per_min(&|g| g.total_damage as f64);
-    let gold = per_min(&|g| g.gold_earned as f64);
-
-    // (badge, how far past its bar it is: 1.0 = exactly at the bar)
-    let mut found: Vec<(&str, f64)> = vec![];
-    let mut above = |name: &'static str, value: f64, bar: f64| {
-        if bar > 0.0 && value >= bar {
-            found.push((name, value / bar));
-        }
-    };
-    if !support {
-        above("Farmer", cs, if jungle { 6.5 } else { 7.5 });
-        above("Aggressive", kills, if jungle { 0.28 } else { 0.3 });
-        above("Damage dealer", damage, 950.0);
-        above("Rich", gold, 470.0);
-        above("Teamplayer", assists, if jungle { 0.36 } else { 0.3 });
-    } else {
-        above("Teamplayer", assists, 0.5);
-    }
-    above("Vision", vision, if support { 2.2 } else if jungle { 1.3 } else { 0.95 });
-    // Few deaths: the lower, the stronger (bar / value), only with games to show it.
-    let safe_bar = if support || jungle { 0.16 } else { 0.13 };
-    if deaths > 0.0 && deaths <= safe_bar {
-        found.push(("Survivor", safe_bar / deaths));
-    } else if deaths == 0.0 {
-        found.push(("Survivor", 2.0));
-    }
-
-    found.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    found.into_iter().take(BADGE_MAX).map(|(b, _)| b.to_string()).collect()
-}
-
-pub fn analyze_smurf(
-    account_level: i64,
-    _rank: &str,
-    wins: i64,
-    losses: i64,
-    matches: &[MatchHistoryEntry],
-) -> SmurfAnalysis {
-    // The LCU reports 0 losses for other players, so ranked W/L is only usable
-    // when it actually contains losses. Otherwise every enemy looked like a 100%
-    // win-rate account and scored +45 from data that did not exist.
-    let ranked_games = wins + losses;
-    let ranked_complete = losses > 0;
-    let (games_played, win_rate) = if matches.len() >= 10 {
-        let recent_wins = matches.iter().filter(|m| m.win).count();
-        (matches.len() as i64, recent_wins as f64 / matches.len() as f64)
-    } else if ranked_complete {
-        (ranked_games, wins as f64 / ranked_games as f64)
-    } else {
-        (0, 0.0)
-    };
-
-    let (avg_kda, unique_champions) = if !matches.is_empty() {
-        let mut total_k = 0i64;
-        let mut total_d = 0i64;
-        let mut total_a = 0i64;
-        let mut champs = std::collections::HashSet::new();
-        for m in matches {
-            total_k += m.kills;
-            total_d += m.deaths;
-            total_a += m.assists;
-            champs.insert(m.champion_id);
-        }
-        let kda = if total_d == 0 {
-            (total_k + total_a) as f64
-        } else {
-            (total_k + total_a) as f64 / total_d as f64
-        };
-        (kda, champs.len() as i64)
-    } else {
-        (0.0, 0)
-    };
-
-    let mut score: f64 = 0.0;
-
-    // Factor 1: Low account level (max 25)
-    score += if account_level < 35 {
-        25.0
-    } else if account_level < 50 {
-        20.0
-    } else if account_level < 80 {
-        12.0
-    } else if account_level < 120 {
-        5.0
-    } else {
-        0.0
-    };
-
-    // Factor 2: High win rate (max 30)
-    if games_played >= 10 {
-        score += if win_rate > 0.70 {
-            30.0
-        } else if win_rate > 0.62 {
-            22.0
-        } else if win_rate > 0.55 {
-            10.0
-        } else {
-            0.0
-        };
-    }
-
-    // Factor 3: Few ranked games (max 15). Skipped when the ranked totals are
-    // missing their losses — the count would be wins alone.
-    if ranked_complete {
-        score += if ranked_games < 30 {
-            15.0
-        } else if ranked_games < 60 {
-            8.0
-        } else if ranked_games < 100 {
-            3.0
-        } else {
-            0.0
-        };
-    }
-
-    // Factor 4: High KDA (max 20)
-    score += if avg_kda > 5.0 {
-        20.0
-    } else if avg_kda > 3.5 {
-        15.0
-    } else if avg_kda > 2.5 {
-        8.0
-    } else {
-        0.0
-    };
-
-    // Factor 5: Low champion diversity (max 10)
-    let match_count = matches.len() as i64;
-    if match_count >= 5 {
-        let ratio = unique_champions as f64 / match_count as f64;
-        score += if ratio < 0.15 {
-            10.0
-        } else if ratio < 0.25 {
-            7.0
-        } else if ratio < 0.35 {
-            3.0
-        } else {
-            0.0
-        };
-    }
-
-    // A smurf stomps. A low-level account that is losing and dying is a new or
-    // struggling player, so keep it under the badge threshold (50).
-    if !matches.is_empty() && avg_kda < 2.0 && games_played > 0 && win_rate < 0.5 {
-        score = score.min(40.0);
-    }
-
-    SmurfAnalysis {
-        score: (score as u8).min(100),
-        account_level,
-        games_played,
-        win_rate,
-        avg_kda,
-        unique_champions,
-    }
-}
-
 /// Fetch match history for any player by puuid.
 // Derive a player position from a participant block in the match-history JSON.
 // Riot's `timeline.lane` is unreliable on its own (junglers report JUNGLE which
@@ -2252,7 +2039,6 @@ pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result
                     rank: String::new(),
                     puuid: puuid.clone(),
                     position,
-                    smurf: None,
                     ranked_wins: 0,
                     ranked_losses: 0,
                     ranked_win_rate: 0.0,
@@ -2261,8 +2047,6 @@ pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result
                     champ_wins: 0,
                     champ_kda: 0.0,
                     history_games: 0,
-                    premade_group: None,
-                    badges: vec![],
                     is_local: false,
                     live: None,
                 },
@@ -2318,7 +2102,7 @@ pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result
         r.is_enemy = my_team_is_one;
     }
 
-    // Fetch ranks, smurf analysis, and resolve names in parallel
+    // Fetch ranks and history, and resolve names, in parallel
     let mut all_raw: Vec<RawPlayer> = team_one_raw.into_iter().chain(team_two_raw.into_iter()).collect();
 
     struct PlayerFetchResult {
@@ -2326,16 +2110,11 @@ pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result
         wins: i64,
         losses: i64,
         name: String,
-        smurf: Option<SmurfAnalysis>,
         streak: i32,
         champ_games: i32,
         champ_wins: i32,
         champ_kda: f64,
         history_games: i32,
-        badges: Vec<String>,
-        // Recent ranked/normal games keyed as (game_id, team_id) for premade detection.
-        // ARAM and other non-team-queue games are excluded (same-side is meaningless there).
-        match_keys: Vec<(i64, i64)>,
     }
 
     let mut futures = vec![];
@@ -2344,7 +2123,6 @@ pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result
         let sid = raw.summoner_id;
         let champion_id = raw.player.champion_id;
         let needs_name = raw.player.summoner_name.is_empty();
-        let is_enemy = raw.is_enemy;
         let creds = creds.clone();
         futures.push(tokio::spawn(async move {
             let (rank, wins, losses) = if !puuid.is_empty() {
@@ -2358,7 +2136,7 @@ pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result
                 String::new()
             };
 
-            // Fetch match history for all players (used for stats + smurf).
+            // Fetch match history for all players (their games on this champion).
             // Ten of these fire at once while the game loads and some came
             // back failed or empty, which then read as "1st time" on a
             // 20-game one-trick. Retry, and report how many games we got.
@@ -2398,33 +2176,15 @@ pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result
                 0.0
             };
 
-            // Smurf detection for enemies only
-            let smurf = if is_enemy && !puuid.is_empty() {
-                let level = get_account_level(&creds, &puuid).await;
-                Some(analyze_smurf(level, &rank, wins, losses, &matches))
-            } else {
-                None
-            };
-
-            // Keys for premade detection: keep only games with a resolved side.
-            let match_keys: Vec<(i64, i64)> = matches.iter()
-                .filter(|m| m.game_id != 0 && (m.team_id == 100 || m.team_id == 200))
-                .map(|m| (m.game_id, m.team_id))
-                .collect();
-
             let history_games = matches.len() as i32;
-            let badges = playstyle_badges(&matches);
-            PlayerFetchResult { rank, wins, losses, name, smurf, streak, champ_games, champ_wins, champ_kda, history_games, badges, match_keys }
+            PlayerFetchResult { rank, wins, losses, name, streak, champ_games, champ_wins, champ_kda, history_games }
         }));
     }
 
-    let player_count = all_raw.len();
-    let mut match_keys_by_player: Vec<Vec<(i64, i64)>> = vec![Vec::new(); player_count];
     for (i, fut) in futures.into_iter().enumerate() {
         if let Ok(r) = fut.await {
             let p = &mut all_raw[i].player;
             p.rank = r.rank;
-            p.smurf = r.smurf;
             p.ranked_wins = r.wins;
             p.ranked_losses = r.losses;
             let total = r.wins + r.losses;
@@ -2434,79 +2194,8 @@ pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result
             p.champ_wins = r.champ_wins;
             p.champ_kda = r.champ_kda;
             p.history_games = r.history_games;
-            p.badges = r.badges;
             if !r.name.is_empty() {
                 p.summoner_name = r.name;
-            }
-            match_keys_by_player[i] = r.match_keys;
-        }
-    }
-
-    // Premade detection: two players who appear in the same past game on the SAME
-    // side, in >= PREMADE_MIN_SHARED recent games, are very likely a party. We only
-    // compare players within the same current team (you can't be premade with an enemy)
-    // and use union-find to merge duos/trios into one group id per cluster.
-    {
-        let team_one_count = raw.get("gameData")
-            .and_then(|g| g.get("teamOne")).and_then(|t| t.as_array())
-            .map(|a| a.len()).unwrap_or(5);
-        // Index recent (game_id, team_id) -> player indices, so shared games are O(n).
-        let mut seen: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
-        for (idx, keys) in match_keys_by_player.iter().enumerate() {
-            for key in keys {
-                seen.entry(*key).or_default().push(idx);
-            }
-        }
-        // Count shared same-side games per unordered pair.
-        let mut shared: std::collections::HashMap<(usize, usize), u32> = std::collections::HashMap::new();
-        for players in seen.values() {
-            if players.len() < 2 { continue; }
-            for a in 0..players.len() {
-                for b in (a + 1)..players.len() {
-                    let (i, j) = (players[a], players[b]);
-                    // Only pair players that are on the same current team.
-                    let same_team = (i < team_one_count) == (j < team_one_count);
-                    if !same_team { continue; }
-                    let pair = if i < j { (i, j) } else { (j, i) };
-                    *shared.entry(pair).or_default() += 1;
-                }
-            }
-        }
-        // Union-find over players linked by >= threshold shared same-side games.
-        const PREMADE_MIN_SHARED: u32 = 2;
-        let mut parent: Vec<usize> = (0..player_count).collect();
-        fn find(parent: &mut Vec<usize>, x: usize) -> usize {
-            let mut r = x;
-            while parent[r] != r { r = parent[r]; }
-            // path compression
-            let mut c = x;
-            while parent[c] != r { let n = parent[c]; parent[c] = r; c = n; }
-            r
-        }
-        let mut linked = false;
-        for (&(i, j), &count) in &shared {
-            if count >= PREMADE_MIN_SHARED {
-                let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                if ri != rj { parent[ri] = rj; linked = true; }
-            }
-        }
-        if linked {
-            // Assign a small stable group id per team only to clusters of size >= 2.
-            let mut cluster_size: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-            for i in 0..player_count {
-                let r = find(&mut parent, i);
-                *cluster_size.entry(r).or_default() += 1;
-            }
-            let mut group_ids: std::collections::HashMap<usize, u8> = std::collections::HashMap::new();
-            let mut next_group: u8 = 1;
-            for i in 0..player_count {
-                let r = find(&mut parent, i);
-                if cluster_size.get(&r).copied().unwrap_or(0) < 2 { continue; }
-                let gid = *group_ids.entry(r).or_insert_with(|| { let g = next_group; next_group += 1; g });
-                all_raw[i].player.premade_group = Some(gid);
-            }
-            if next_group > 1 {
-                info!("Premade detection: {} group(s) found across live game", next_group - 1);
             }
         }
     }
@@ -3364,43 +3053,6 @@ mod item_set_tests {
         assert_eq!(rune_page_title(Some("Nunu & Willump"), Some("Kog'Maw")).chars().count(), 25);
     }
 
-    fn game(pos: &str, mins: i64, k: i64, d: i64, a: i64, cs: i64, vision: i64, dmg: i64, gold: i64) -> MatchHistoryEntry {
-        MatchHistoryEntry {
-            game_id: 1, champion_id: 1, queue_id: 420, game_mode: "CLASSIC".into(), win: true,
-            kills: k, deaths: d, assists: a, duration_secs: mins * 60, timestamp: 0, cs,
-            vision_score: vision, gold_earned: gold, total_damage: dmg, position: pos.into(),
-            team_id: 100, spell_ids: [4, 14],
-        }
-    }
-
-    #[test]
-    fn badges_reward_a_farming_midlaner() {
-        // 30-min games: 9 CS/min, 6 kills, 4 deaths, modest vision.
-        let games: Vec<_> = (0..8).map(|_| game("MIDDLE", 30, 6, 4, 6, 270, 20, 24000, 12000)).collect();
-        let b = playstyle_badges(&games);
-        assert_eq!(b[0], "Farmer", "{b:?}");
-        assert!(b.len() <= 3);
-        assert!(!b.contains(&"Vision".to_string()));
-    }
-
-    #[test]
-    fn badges_judge_supports_on_vision_not_farm() {
-        let games: Vec<_> = (0..6).map(|_| game("UTILITY", 30, 1, 5, 18, 30, 80, 9000, 8000)).collect();
-        let b = playstyle_badges(&games);
-        assert!(b.contains(&"Vision".to_string()), "{b:?}");
-        assert!(b.contains(&"Teamplayer".to_string()), "{b:?}");
-        assert!(!b.contains(&"Farmer".to_string()));
-    }
-
-    #[test]
-    fn no_badges_without_enough_rift_games() {
-        let mut games: Vec<_> = (0..4).map(|_| game("TOP", 30, 9, 1, 5, 300, 30, 30000, 14000)).collect();
-        assert!(playstyle_badges(&games).is_empty());
-        // ARAM games do not count.
-        games.extend((0..5).map(|_| { let mut g = game("", 20, 9, 1, 5, 300, 30, 30000, 14000); g.queue_id = 450; g }));
-        assert!(playstyle_badges(&games).is_empty());
-    }
-
     #[test]
     fn uid_is_stable_and_uuid_shaped() {
         assert_eq!(item_set_uid(103), "51756572-794c-6f4c-0000-000000000067");
@@ -3504,7 +3156,7 @@ mod live_data_tests {
     fn player(name: &str, champion_id: i64) -> LiveGamePlayer {
         serde_json::from_value(json!({
             "champion_id": champion_id, "summoner_name": name, "rank": "", "puuid": "", "position": "",
-            "smurf": null, "ranked_wins": 0, "ranked_losses": 0, "ranked_win_rate": 0.0, "streak": 0,
+            "ranked_wins": 0, "ranked_losses": 0, "ranked_win_rate": 0.0, "streak": 0, 
             "champ_games": 0, "champ_wins": 0, "champ_kda": 0.0, "live": null
         })).unwrap()
     }

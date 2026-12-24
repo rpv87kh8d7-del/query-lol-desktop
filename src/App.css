@@ -98,23 +98,6 @@
   overflow: hidden;
 }
 
-.update-banner {
-  display: flex; align-items: center; justify-content: center; gap: 12px;
-  padding: 6px 16px; background: rgba(200, 155, 60, 0.15);
-  border-bottom: 1px solid var(--accent-gold);
-  margin: 0 -24px; padding-left: 24px; padding-right: 24px;
-}
-.update-banner span {
-  font-size: 12px; font-weight: 600; color: var(--accent-gold);
-}
-.update-btn {
-  font-size: 11px; font-weight: 700; padding: 3px 10px;
-  background: var(--accent-gold); color: var(--bg-primary);
-  border: none; border-radius: 4px; cursor: pointer;
-}
-.update-btn:hover { filter: brightness(1.15); }
-.update-btn:disabled { opacity: 0.6; cursor: default; }
-
 /* === Header === */
 .header {
   position: relative; display: flex; align-items: center; justify-content: space-between;
@@ -248,16 +231,6 @@
 
 .hint { font-size: 12px; color: var(--text-muted); margin-bottom: 24px; }
 
-.btn-connect {
-  background: linear-gradient(135deg, var(--accent-gold), var(--accent-gold-dim));
-  color: #0a0e13; border: none; border-radius: 6px;
-  padding: 8px 24px; font-size: 13px; font-weight: 700;
-  cursor: pointer; transition: all 0.15s;
-}
-.btn-connect:hover { filter: brightness(1.15); transform: translateY(-1px); }
-.btn-connect:active { transform: translateY(0); }
-.btn-connect:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
-
 /* === Waiting === */
 .section-waiting {
   flex: 1; display: flex; flex-direction: column;
@@ -297,7 +270,6 @@
 .cs-recs-scroll { display: flex; gap: 8px; overflow-x: auto; flex: 1; padding-bottom: 2px; }
 .cs-recs-scroll::-webkit-scrollbar { height: 0; }
 
-
 /* ARAM Bench */
 .aram-bench-chip {
   display: flex; align-items: center; gap: 10px; flex-shrink: 0; position: relative;
@@ -306,15 +278,9 @@
 .aram-bench-chip img { border-radius: 9px; }
 .aram-bench-available { font-family: inherit; color: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease; }
 .aram-bench-available:hover { border-color: var(--accent-gold-line); background: var(--surface-3); }
-.aram-bench-picked { opacity: 0.6; }
 .aram-bench-info { display: flex; flex-direction: column; gap: 2px; }
 .aram-bench-info .draft-champ-name { font-size: 13px; font-weight: 600; }
 .aram-bench-wr { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.aram-bench-tag {
-  position: absolute; top: -6px; right: 6px; height: 16px; padding: 0 6px; border-radius: 999px;
-  display: inline-flex; align-items: center; font-size: 9px; font-weight: 800; letter-spacing: .06em;
-  background: var(--accent-gold); color: var(--bg-primary); text-transform: uppercase;
-}
 
 /* Main 3-column area */
 .cs-main {
@@ -368,40 +334,12 @@
 
 /* === Section titles === */
 /* Same style as .q-label; kept for the views not yet moved to it. */
-.section-title {
-  font-size: 11px; font-weight: 700; color: var(--text-secondary);
-  text-transform: uppercase; letter-spacing: .08em; margin-bottom: 8px;
-}
 
 /* === Draft Panel === */
-.draft-panel {
-  animation: slideUp 0.25s ease;
-}
 @keyframes slideUp {
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: translateY(0); }
 }
-
-.draft-teams { display: flex; flex-direction: column; gap: 12px; }
-.draft-team { }
-.draft-team-label {
-  font-size: 10px; font-weight: 700; text-transform: uppercase;
-  letter-spacing: 0.8px; margin-bottom: 6px; padding-left: 4px;
-}
-.draft-team-ally .draft-team-label { color: var(--accent-blue); }
-.draft-team-enemy .draft-team-label { color: var(--accent-red); }
-
-.draft-vs { display: none; }
-
-.draft-slots { display: flex; flex-direction: column; gap: 3px; }
-.draft-slot {
-  display: flex; align-items: center; gap: 8px;
-  padding: 5px 8px; border-radius: 6px;
-  background: var(--bg-card); border: 1px solid transparent;
-  transition: border-color 0.15s;
-}
-.draft-slot-local { border-color: var(--accent-gold-dim); background: var(--bg-card-hover); }
-.draft-slot-lane { border-color: rgba(240, 107, 126, 0.4); background: rgba(240, 107, 126, 0.06); }
 
 .champ-icon { border-radius: 5px; display: block; border: 1px solid var(--border); }
 .champ-icon-empty {
@@ -409,28 +347,12 @@
   border: 1px dashed var(--border);
 }
 .ban-icon { border-radius: 3px; opacity: 0.5; filter: grayscale(0.6); }
-
-.draft-slot-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .draft-champ-name {
   font-size: 12px; font-weight: 600; color: var(--text-primary);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.draft-pos { font-size: 9px; font-weight: 700; color: var(--text-muted); letter-spacing: 0.8px; }
-.draft-empty { font-size: 11px; color: var(--text-muted); padding: 10px 8px; font-style: italic; }
-
-.draft-bans {
-  display: flex; align-items: center; gap: 8px;
-  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
-}
-.draft-bans-label {
-  font-size: 9px; font-weight: 700; text-transform: uppercase;
-  color: var(--text-muted); letter-spacing: 0.8px; flex-shrink: 0;
-}
-.draft-bans-list { display: flex; gap: 3px; flex-wrap: wrap; }
 
 /* === Recommendations === */
-.section-recs { animation: slideUp 0.3s ease; }
-.recs-list { display: flex; flex-direction: column; gap: 6px; }
 /* Ban cards. Their old rec-card / rec-icon class names collided with
    recordings.css, which restyled them as recording cards. */
 .ban-card {
@@ -450,19 +372,6 @@
 }
 
 /* Comfort cards */
-.comfort-card { border-color: rgba(200, 155, 60, 0.2); }
-.comfort-card:hover { border-color: rgba(200, 155, 60, 0.4); }
-.comfort-games { font-size: 10px; font-weight: 600; color: var(--text-secondary); }
-.comfort-badge {
-  font-size: 10px; font-weight: 800; color: var(--accent-gold);
-  background: rgba(200, 155, 60, 0.12); padding: 2px 8px;
-  border-radius: 4px; letter-spacing: 1px;
-}
-.best-pick-badge {
-  font-size: 9px; font-weight: 700; color: var(--accent-green);
-  background: rgba(63, 207, 133, 0.12); padding: 1px 6px;
-  border-radius: 3px;
-}
 
 /* === Build section === */
 
@@ -506,14 +415,6 @@
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* === Build grid === */
-.build-grid { display: flex; flex-direction: column; gap: 14px; }
-.build-row-top { display: flex; gap: 14px; }
-.build-row-top .build-card { flex: 1; min-width: 0; }
-
-.build-card {
-  background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: var(--radius-lg); padding: 16px 18px;
-}
 
 /* Alt tabs: the build options as a segmented control. */
 .alt-tabs { display: inline-flex; padding: 2px; border-radius: var(--radius-sm); background: var(--surface-sunken); border: 1px solid var(--border); }
@@ -549,11 +450,6 @@
 .rune-id { font-size: 8px; color: var(--text-muted); font-family: monospace; }
 
 /* === Items === */
-
-.items-row { display: flex; gap: 6px; align-items: center; }
-.item-slot { width: 34px; height: 34px; border-radius: 7px; overflow: hidden; background: var(--surface-sunken); }
-.item-slot img { width: 100%; height: 100%; display: block; }
-.item-arrow { color: var(--text-muted); font-size: 10px; margin: 0 1px; }
 
 /* === Toast === */
 .toast-error {
@@ -759,14 +655,6 @@
 .lg-rank { font-weight: 500; color: var(--text-secondary); }
 
 /* Player labels share the badge shape; colour carries the meaning. */
-.player-label {
-  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px;
-  font-size: 10px; font-weight: 700; white-space: nowrap;
-}
-.label-otp { background: rgba(200,155,60,.15); color: var(--accent-gold-text); }
-.label-winstreak { background: var(--positive-soft); color: var(--positive); }
-.label-highwr { background: var(--surface-3); color: #b8c0cc; }
-.label-badge { background: rgba(111,182,255,.12); color: #8fc3ff; }
 .lg-ranked-wl { color: var(--text-muted); }
 .lg-wr { font-weight: 600; }
 .lg-wr-good { color: var(--positive); }
@@ -816,28 +704,6 @@
 .lane-pos { font-size: 11px; color: var(--text-muted); }
 
 /* Power spike alerts */
-.lg-alerts {
-  display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px;
-}
-.lg-alert {
-  padding: 5px 12px; border-radius: 6px; font-size: 11px; font-weight: 600;
-  animation: alertSlide 0.25s ease;
-}
-@keyframes alertSlide { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
-.lg-alert-info {
-  background: rgba(111, 182, 255, 0.15); color: var(--accent-blue);
-  border: 1px solid rgba(111, 182, 255, 0.3);
-}
-.lg-alert-warning {
-  background: rgba(240, 107, 126, 0.12); color: var(--accent-red);
-  border: 1px solid rgba(240, 107, 126, 0.25);
-}
-.lg-alert-gold {
-  font-weight: 800; color: var(--accent-gold-text);
-}
-.lg-alert-item {
-  color: var(--text-primary); font-weight: 700;
-}
 
 /* ==== Recommended build sequence panel (live game view) ==== */
 .bs-panel {
@@ -877,10 +743,6 @@
   background: rgba(63, 207, 133, 0.08);
   border-color: rgba(63, 207, 133, 0.25);
 }
-.bs-slot-next {
-  background: rgba(200, 155, 60, 0.12);
-  border-color: rgba(200, 155, 60, 0.45);
-}
 .bs-slot-future {
   background: rgba(0, 0, 0, 0.2);
   border-color: rgba(74, 85, 104, 0.3);
@@ -901,13 +763,6 @@
   text-align: center; border-radius: 50%;
   border: 1.5px solid var(--bg-primary);
 }
-.bs-progress-ring {
-  position: absolute; inset: -3px;
-  border-radius: 50%;
-  -webkit-mask: radial-gradient(circle, transparent 60%, #000 62%);
-          mask: radial-gradient(circle, transparent 60%, #000 62%);
-  pointer-events: none;
-}
 .bs-name {
   font-size: 10px; font-weight: 600;
   color: var(--text-secondary);
@@ -918,79 +773,9 @@
   max-width: 100%;
   line-height: 1.1;
 }
-.bs-slot-next .bs-name { color: var(--text-primary); }
 .bs-slot-owned .bs-name { color: var(--positive); }
-.bs-need {
-  font-size: 10px; font-weight: 800;
-  color: var(--accent-gold-text);
-  font-variant-numeric: tabular-nums;
-}
-.bs-ready {
-  font-size: 9px; font-weight: 900;
-  color: var(--positive); letter-spacing: 0.6px;
-  animation: bsReadyPulse 1.2s ease-in-out infinite;
-}
-@keyframes bsReadyPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
-}
-.bs-progress-bar-wrap {
-  height: 3px;
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: 2px;
-  overflow: hidden;
-}
-.bs-progress-bar {
-  height: 100%;
-  background: linear-gradient(90deg, var(--accent-gold), var(--accent-gold-text));
-  transition: width 0.4s ease;
-}
 
 /* Threat-response suggestion strip */
-.bs-threat {
-  display: flex; align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  border-radius: 5px;
-  background: rgba(240, 107, 126, 0.1);
-  border: 1px solid rgba(240, 107, 126, 0.3);
-  margin-top: 2px;
-}
-.bs-threat-antiheal { background: rgba(247, 173, 47, 0.1); border-color: rgba(247, 173, 47, 0.35); }
-.bs-threat-mr-squishy, .bs-threat-mr-bruiser { background: rgba(178, 92, 235, 0.1); border-color: rgba(178, 92, 235, 0.35); }
-.bs-threat-armor-squishy, .bs-threat-armor-bruiser { background: rgba(240, 107, 126, 0.1); border-color: rgba(240, 107, 126, 0.35); }
-.bs-threat-tenacity { background: rgba(56, 189, 248, 0.1); border-color: rgba(56, 189, 248, 0.35); }
-.bs-threat-anti-shield { background: rgba(132, 204, 22, 0.1); border-color: rgba(132, 204, 22, 0.35); }
-.bs-pen {
-  display: flex; align-items: center; gap: 10px;
-  margin-top: 8px; padding: 7px 10px; border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.1);
-}
-.bs-pen-ap { border-color: rgba(178, 92, 235, 0.4); background: rgba(178, 92, 235, 0.1); }
-.bs-pen-ad { border-color: rgba(232, 128, 64, 0.4); background: rgba(232, 128, 64, 0.1); }
-.bs-pen-label {
-  font-size: 10px; font-weight: 700; letter-spacing: 0.4px;
-  color: var(--text-primary); text-transform: uppercase;
-}
-.bs-pen-label b { color: var(--accent-gold); }
-.bs-threat-icon {
-  width: 30px; height: 30px; border-radius: 3px; flex-shrink: 0;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-}
-.bs-threat-text {
-  display: flex; flex-direction: column; gap: 1px;
-  min-width: 0;
-}
-.bs-threat-label {
-  font-size: 9px; font-weight: 800; letter-spacing: 0.8px;
-  color: var(--text-primary);
-  text-transform: uppercase;
-}
-.bs-threat-reason {
-  font-size: 10px; font-weight: 500;
-  color: var(--text-secondary);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
 
 /* Alternative core paths */
 .bs-alts {
@@ -1040,25 +825,13 @@
 
 /* ==== Overlay: build strip ==== */
 .ov-build { display: flex; align-items: flex-end; gap: 6px; padding: 10px 12px; }
-.ov-build-slot, .ov-build-threat { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.ov-build-slot { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
 .ov-build-icon-wrap { position: relative; width: 40px; height: 40px; isolation: isolate; }
 .ov-build-icon { width: 40px; height: 40px; border-radius: 9px; display: block; }
 .ov-build-owned .ov-build-icon { opacity: .4; }
-.ov-build-next .ov-build-icon { box-shadow: 0 0 0 2px var(--accent-gold); }
 /* Progress toward the next item as a ring under the icon's edge. */
-.ov-build-ring {
-  position: absolute; inset: -4px; border-radius: 12px; z-index: -1;
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
-          mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
-}
 .ov-build-tag { font-size: 10px; font-weight: 800; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; min-height: 12px; }
 .ov-build-owned .ov-build-tag { color: var(--positive); }
-.ov-build-next .ov-build-tag { color: var(--accent-gold-text); }
-.ov-build-sep { width: 1px; align-self: stretch; background: rgba(232,228,222,.12); margin: 0 2px; }
-.ov-build-threat .ov-build-icon { width: 34px; height: 34px; border-radius: 8px; box-shadow: 0 0 0 2px var(--negative); }
-.ov-build-threat .ov-build-tag { color: var(--negative); }
-.ov-build-pen .ov-build-icon { box-shadow: 0 0 0 2px #7c8cff; }
-.ov-build-pen .ov-build-tag { color: #9aa8ff; }
 
 /* ==== Overlay: upcoming objective spawns ==== */
 .ov-objs { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -1078,21 +851,6 @@
 .spell-cd-wrap:hover { border-color: var(--text-secondary); }
 .spell-cd-img {
   width: 100%; height: 100%; display: block;
-}
-.spell-on-cd .spell-cd-img {
-  filter: grayscale(0.8) brightness(0.4);
-}
-.spell-cd-ring {
-  position: absolute; inset: 0;
-  width: 100%; height: 100%;
-  pointer-events: none;
-}
-.spell-cd-text {
-  position: absolute; inset: 0;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 9px; font-weight: 700; color: #fff;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
-  pointer-events: none;
 }
 
 /* Events feed */
@@ -1115,20 +873,6 @@
 @keyframes timerPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 
 /* Premade group indicator (party detection) */
-.premade-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 15px;
-  height: 15px;
-  font-size: 9px;
-  font-weight: 800;
-  color: #0d1117;
-  border-radius: 4px;
-  margin-right: 5px;
-  vertical-align: middle;
-  flex-shrink: 0;
-}
 
 /* === Improvement Priorities === */
 .improve-panel { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 10px; }
@@ -1389,7 +1133,6 @@
 .pg-outcome.loss { color: var(--negative); }
 .pg-outcome-meta { font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 /* Goal result and MVP badge sit together at the right end of the outcome row. */
-.pg-outcome-side { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
 .pg-outcome-badge .q-badge { height: 26px; padding: 0 10px; font-size: 12px; }
 .pg-note { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 10px 16px; margin-bottom: 12px; }
 .pg-note .q-label { display: block; margin-bottom: 4px; }
@@ -1417,7 +1160,6 @@
 .postgame-result.win { color: var(--positive); }
 .postgame-result.loss { color: var(--negative); }
 .postgame-team-kda { margin-left: 8px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.pg-h-items { text-align: right; }
 
 .postgame-row { padding: 8px 18px; border-top: 1px solid var(--surface-2); transition: background .12s ease; }
 .postgame-row:hover { background: var(--surface-2); }
@@ -1640,6 +1382,8 @@
 .ov-mini-root { width: max-content; }
 .ov-mini { display: flex; gap: 14px; padding: 6px 12px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ov-mini b { font-size: 15px; font-weight: 700; color: var(--text-primary); }
+.ov-mini b.is-met { color: var(--positive); }
+.ov-mini b.is-missed { color: var(--negative); }
 .ov-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; }
 .ov-score { display: flex; flex-direction: column; align-items: center; width: 44px; font-size: 22px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .ov-score-ally { color: var(--ally); }
@@ -1677,11 +1421,6 @@
 .ov-lane-diff.is-down { background: rgba(240,107,126,.16); color: var(--negative); }
 
 /* ==== Level Plan Timeline ==== */
-
-@keyframes lpSpikePulse {
-  0%, 100% { box-shadow: 0 0 6px currentColor; }
-  50%      { box-shadow: 0 0 14px currentColor, 0 0 20px currentColor; }
-}
 
 /* ==== Daily Summary ==== */
 .daily-summary { display: flex; align-items: center; gap: 32px; padding: 16px 22px; margin-bottom: 16px; }
@@ -1773,10 +1512,8 @@
   font-size: 11px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums;
   background: var(--surface-3); color: #b8c0cc;
 }
-.ov-tac-recall { background: rgba(200,155,60,.16); color: var(--accent-gold-text); }
-.ov-tac-recall.ov-tac-ready { background: rgba(200,155,60,.92); color: var(--bg-primary); font-weight: 800; }
 .ov-tac-good { background: rgba(63,207,133,.16); color: var(--positive); }
-.ov-tac-bad, .ov-tac-vision { background: rgba(240,107,126,.16); color: var(--negative); }
+.ov-tac-bad { background: rgba(240,107,126,.16); color: var(--negative); }
 
 /* ==== Overlay: skill order and matchup note (fork) ==== */
 .ov-skills { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; }
@@ -1792,48 +1529,17 @@
 .ov-skill-w .ov-skill-key { color: #7ee0a8; }
 .ov-skill-e .ov-skill-key { color: #e9b86a; }
 .ov-skill-r .ov-skill-key { color: #f08a9b; }
-.ov-plan-prio { margin-left: 8px; letter-spacing: .04em; color: var(--accent-gold-text); text-transform: none; }
-.ov-plan-skill {
-  width: 18px; height: 18px; flex: none; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 800; background: var(--surface-3);
-}
-.ov-plan-skill.ov-skill-q { color: #6fb6ff; }
-.ov-plan-skill.ov-skill-w { color: #7ee0a8; }
-.ov-plan-skill.ov-skill-e { color: #e9b86a; }
-.ov-plan-skill.ov-skill-r { color: #f08a9b; }
-.ov-plan-row-now .ov-plan-skill { box-shadow: inset 0 0 0 1px var(--accent-gold); }
-.ov-skill.is-now { background: rgba(200,155,60,.22); border-color: var(--accent-gold); }
-.ov-skill.is-now .ov-skill-lvl { color: var(--accent-gold-text); }
 .ov-note { display: flex; flex-direction: column; gap: 3px; padding: 8px 12px; }
 .ov-note .ov-plan-header { align-items: center; justify-content: flex-start; gap: 6px; }
-.ov-tip { margin: 0; font-size: 11.5px; font-weight: 600; line-height: 1.35; color: var(--text-primary); padding-left: 8px; border-left: 2px solid var(--border-strong, #2a3442); }
-.ov-tip-you { border-left-color: var(--positive); }
-.ov-tip-enemy { border-left-color: var(--negative); }
-.ov-tip-info { border-left-color: var(--accent-gold); }
 .ov-note-text {
   margin: 0; font-size: 12px; font-weight: 600; line-height: 1.35; color: var(--text-primary);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 
 /* ==== Overlay: level plan ==== */
-.ov-plan { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; }
 .ov-plan-header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 2px; }
 .ov-plan-header-title { font-size: 10px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--text-secondary); }
-.ov-plan-next { font-size: 11px; font-weight: 700; }
-.ov-plan-next-you { color: var(--positive); }
-.ov-plan-next-enemy { color: var(--negative); }
-.ov-plan-row { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 7px; }
-.ov-plan-row-now { background: rgba(200,155,60,.16); }
-.ov-plan-lvl { width: 18px; font-size: 11px; font-weight: 800; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.ov-plan-row-now .ov-plan-lvl { color: var(--accent-gold-text); }
-.ov-plan-action { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A spike level gets a small dot instead of a lightning emoji. */
-.ov-plan-bolt { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-.ov-plan-row-spike .ov-plan-bolt { background: var(--positive); }
-.ov-plan-row-espike .ov-plan-bolt { background: var(--negative); }
-.ov-plan-adv { font-size: 11px; font-weight: 800; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.ov-plan-adv.is-up { color: var(--positive); }
-.ov-plan-adv.is-down { color: var(--negative); }
 
 /* Active buff timers at the bottom of the overlay. */
 .overlay .obj-timers { border-top: none; padding: 0; }
@@ -1851,24 +1557,13 @@
 .lg-layout .bs-strip { gap: 10px; }
 .lg-layout .bs-slot { padding: 12px 8px 10px; gap: 6px; border-radius: var(--radius-md); }
 .lg-layout .bs-slot-owned { background: transparent; border-color: var(--surface-2); opacity: .55; }
-.lg-layout .bs-slot-next { background: rgba(200,155,60,.08); border-color: rgba(200,155,60,.5); }
 .lg-layout .bs-slot-future { background: transparent; border-color: var(--border); opacity: 1; }
 .lg-layout .bs-slot-future .bs-icon { filter: none; }
 .lg-layout .bs-icon-wrap, .lg-layout .bs-icon { width: 44px; height: 44px; }
 .lg-layout .bs-icon { border-radius: 9px; }
 .lg-layout .bs-check { background: var(--positive); }
 .lg-layout .bs-slot-owned .bs-name { color: var(--text-muted); }
-.lg-layout .bs-threat, .lg-layout .bs-pen {
-  background: var(--surface-2); border: 1px solid transparent; border-radius: 10px;
-}
-.lg-layout .bs-threat-label { font-size: 12px; }
-.lg-layout .bs-threat-reason { font-size: 12px; color: var(--text-muted); }
 .lg-layout .bs-alts-label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
-
-.lg-alerts { display: flex; flex-direction: column; gap: 6px; margin: 0; }
-.lg-alert { padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; border: none; }
-.lg-alert-info { background: rgba(111,182,255,.1); color: var(--ally); border: none; }
-.lg-alert-warning { background: var(--negative-soft); color: var(--negative); border: none; }
 
 /* ==== Visual polish: remaining components ==== */
 
@@ -1888,10 +1583,6 @@
 .toast-close:hover { color: var(--text-primary); }
 
 /* Update banner */
-.update-banner { background: var(--accent-gold-soft); border-bottom: 1px solid var(--accent-gold-line); padding-top: 8px; padding-bottom: 8px; }
-.update-banner span { font-size: 13px; color: var(--accent-gold-text); }
-.update-btn { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 12px; background: var(--accent-gold); color: var(--bg-primary); }
-.update-btn:hover { filter: none; background: var(--accent-gold-hover); }
 
 /* Connection screen and waiting states */
 .connect-card { max-width: 460px; }

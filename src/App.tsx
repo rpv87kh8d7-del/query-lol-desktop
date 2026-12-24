@@ -3,39 +3,15 @@ import { Fragment, useEffect, useLayoutEffect, useState, useRef, useMemo } from 
 import { invoke } from "@tauri-apps/api/core";
 import { parseItemStats, emptyItemStats, type ItemStats } from "./itemStats";
 import { Toggle, Segmented, Select, GearIcon, useDismiss, SectionLabel, Badge, CheckIcon, WarnIcon } from "./ui";
+import { Home, weekLp } from "./Home";
+import { trackedGames, type GameMistakes, type ReviewItem } from "./habits";
 import { useRecordings, RecordingCard, RecordingPlayer, RecordingsLibrary, RecordingNotice, RecIndicator, WatchPill, fmtClock as fmtGameClock, type Recording, type ChampionMap, type RecordingStatus, type Mistake } from "./recordings";
 import { listen } from "@tauri-apps/api/event";
-// getCurrentWebviewWindow is used in main.tsx for overlay detection
-import { check } from "@tauri-apps/plugin-updater";
-
-/** False in this fork; see the update check in App. */
-const UPSTREAM_UPDATES = false;
-
-/** In-game features that break Riot's third-party rules, all switched off in
- *  this fork (kept behind this flag rather than deleted, so the code stays
- *  intact). Riot does not allow apps to notify players of power spikes, to
- *  tell them what to do from the game state, to draw conclusions for them
- *  during play, or to track enemy cooldowns. Off here:
- *  - enemy summoner spell timers and "X completed <item>" alerts
- *  - wave advice (Push wave / Freeze), the recall chip and "Recall ready" /
- *    "Place your control ward" voice cues, the vision chip
- *  - live situational item advice (threat, penetration, anti-shield)
- *  - the in-game level plan with your / enemy spike notices (champ select
- *    keeps it: that is before the game)
- *  - enemy Baron / Elder buff countdowns
- *  - matchup tips on the overlay (champ select keeps them)
- *  - the next item to buy and the gold missing for it: the build is a list
- *    with what you own ticked off, and the skill order is not marked at your
- *    level
- *  - badges and premade groups for the other players of the game
- *  Objective spawn timers (public kill events), respawn timers (on the
- *  scoreboard), your own stats and the recommended build stay. */
-const IN_GAME_ADVICE = false;
-import { relaunch } from "@tauri-apps/plugin-process";
 import "./App.css";
 import "./champ-select.css";
 import logoUrl from "./assets/logo.png";
-import { ROLE_MULTIPLIERS, normalizeRoleKey, scorePostGame, PG_CAT_ORDER, type PgCat, type PlayerScore, type RoleKey } from "./postgameScore";
+import { benchmark, isTier, MEASURED, TIERS, type Tier } from "./benchmarks";
+import { normalizeRoleKey, scorePostGame, PG_CAT_ORDER, type PgCat, type PlayerScore, type RoleKey } from "./postgameScore";
 
 // --- Types ---
 
@@ -135,7 +111,7 @@ interface PostGameTeam {
 interface GoldDiffPoint { game_time: number; gold_diff: number; }
 interface DeathImpact { game_time: number; summoner_name: string; champion_id: number; is_ally: boolean; gold_swing: number; }
 
-interface PostGameStats {
+export interface PostGameStats {
   teams: PostGameTeam[];
   game_duration_secs: number;
   game_id: number;
@@ -145,7 +121,7 @@ interface PostGameStats {
   mistakes: Mistake[];
 }
 
-interface MatchHistoryEntry {
+export interface MatchHistoryEntry {
   game_id: number;
   champion_id: number;
   queue_id: number;
@@ -219,15 +195,6 @@ interface LiveGameState {
   gold_earned?: number;
 }
 
-interface SmurfAnalysis {
-  score: number;
-  account_level: number;
-  games_played: number;
-  win_rate: number;
-  avg_kda: number;
-  unique_champions: number;
-}
-
 interface LiveGamePlayer {
   champion_id: number;
   summoner_name: string;
@@ -236,19 +203,16 @@ interface LiveGamePlayer {
   rank: string;
   puuid: string;
   position: string;
-  smurf: SmurfAnalysis | null;
-  /** Positive playstyle badges from their recent games (fork). */
-  badges?: string[];
   ranked_wins: number;
   ranked_losses: number;
   ranked_win_rate: number;
+  /** Wins in a row; negative for losses, which are not shown. */
   streak: number;
   champ_games: number;
   /** Games read from their history; 0 = unknown (fetch failed). */
   history_games: number;
   champ_wins: number;
   champ_kda: number;
-  premade_group: number | null;
   live: LivePlayerStats | null;
 }
 
@@ -260,22 +224,22 @@ interface BanSuggestion {
   score: number;
 }
 
-interface LpEntry {
+export interface LpEntry {
   timestamp: number;
   lp: number;
   tier: string;
   rank: string;
 }
 
-type GoalMetric = "deaths" | "cs_min" | "vision_min" | "kp" | "damage_share";
+export type GoalMetric = "deaths" | "unspent_gold" | "cs_min" | "vision_min" | "kp" | "damage_share";
 
 /** Percent metrics (kp, damage_share) are 0-100 here, as typed. */
-interface GameGoal {
+export interface GameGoal {
   metric: GoalMetric;
   target: number;
 }
 
-interface GoalOutcome {
+export interface GoalOutcome {
   game_id: number;
   timestamp: number;
   metric: GoalMetric;
@@ -380,10 +344,6 @@ interface AppState {
   ban_phase_active: boolean;
   auto_apply: boolean;
   tts_enabled: boolean;
-  cue_objectives: boolean;
-  cue_recall: boolean;
-  cue_wards: boolean;
-  cue_items: boolean;
   cue_volume: number;
   video_encoder: string;
   gpu_encoder_failed: boolean;
@@ -391,15 +351,20 @@ interface AppState {
   match_found_notify: boolean;
   close_to_tray: boolean;
   live_stats: boolean;
+  mini_stats: MiniStat[];
+  mini_position: string;
+  overlay_position: string;
   recording_supported: boolean;
   recording_permission: boolean;
   recording: RecordingStatus;
   region: string;
   flash_key: string;
+  compare_rank: string;
   flash_key_detected: string | null;
   matchup: MatchupAdjustment | null;
   game_goal: GameGoal | null;
   goal_history: GoalOutcome[];
+  mistake_history: GameMistakes[];
   /** Items against the enemy team written into the item set (fork). */
   team_items?: { label: string; items: number[] } | null;
   /** Overlay size (1 = 100 %) and card background opacity (fork). */
@@ -454,11 +419,6 @@ const SPELL_KEYS: Record<number, string> = {
   6: "SummonerHaste", 7: "SummonerHeal", 11: "SummonerSmite",
   12: "SummonerTeleport", 13: "SummonerMana", 14: "SummonerDot", 21: "SummonerBarrier",
   32: "SummonerSnowball",
-};
-
-const SPELL_COOLDOWNS: Record<number, number> = {
-  1: 210, 3: 210, 4: 300, 6: 210, 7: 240,
-  12: 360, 13: 240, 14: 180, 21: 180, 32: 80,
 };
 
 const POSITION_LABELS: Record<string, string> = {
@@ -1774,8 +1734,8 @@ function getItemData(id: number): ItemData | null {
 // --- What still counts as "to buy" (fork) ---
 // The recommended build names one pair of boots and exact item ids. A player
 // who bought other boots, upgraded their boots to tier 3, or whose item
-// transformed (Manamune → Muramana) owns none of those ids, so the voice cue,
-// the recall chip and the build strip kept asking for an item already covered.
+// transformed (Manamune → Muramana) owns none of those ids, so the build
+// strip kept asking for an item already covered.
 
 /** Every boot past the basic Boots, tier 2 and 3, as a fallback for item
  *  data that has not loaded or lacks the tag (Gunmetal Greaves has none). */
@@ -1799,27 +1759,14 @@ function ownedBoots(owned: number[]): number | null {
   return owned.find(isFinishedBoots) ?? null;
 }
 
-/** Recommended boots and core items still to buy, in order. Any finished
- *  boots count as the boots. */
-function pendingBuildItems(build: ChampionBuild, owned: number[]): number[] {
-  const out: number[] = [];
-  const boots = build.boots[0];
-  if (boots && ownedBoots(owned) == null && !ownsOrUpgraded(boots, owned)) out.push(boots);
-  for (const id of build.core_items) if (!ownsOrUpgraded(id, owned)) out.push(id);
-  return out;
-}
-
 // --- Build sequence helper ---
-type BuildSlotState = "owned" | "next" | "future";
 type BuildSlotCategory = "starter" | "boots" | "core";
 interface BuildSlot {
   id: number;
   name: string;
   goldCost: number;
-  state: BuildSlotState;
+  owned: boolean;
   category: BuildSlotCategory;
-  progressPct?: number;  // 0-100 when state === "next"
-  goldNeeded?: number;   // remaining gold when state === "next"
 }
 
 // Builds the ordered display sequence: boots + core items (up to 4).
@@ -1828,7 +1775,6 @@ interface BuildSlot {
 function computeBuildSequence(
   build: ChampionBuild | null | undefined,
   ownedItems: number[],
-  currentGold: number,
 ): BuildSlot[] {
   if (!build) return [];
   const slots: { id: number; category: BuildSlotCategory }[] = [];
@@ -1838,117 +1784,13 @@ function computeBuildSequence(
   for (const id of build.core_items.slice(0, 4)) {
     slots.push({ id, category: "core" });
   }
-  let nextAssigned = false;
-  return slots.map(s => {
-    const item = getItemData(s.id);
-    const name = item?.name ?? "";
-    const goldCost = item?.gold ?? 0;
-    let state: BuildSlotState;
-    if (ownsOrUpgraded(s.id, ownedItems)) {
-      state = "owned";
-    } else if (IN_GAME_ADVICE && !nextAssigned) {
-      state = "next";
-      nextAssigned = true;
-    } else {
-      state = "future";
-    }
-    const out: BuildSlot = { id: s.id, name, goldCost, state, category: s.category };
-    if (state === "next" && goldCost > 0) {
-      const need = Math.max(0, goldCost - currentGold);
-      out.goldNeeded = Math.ceil(need);
-      out.progressPct = Math.min(100, Math.round((currentGold / goldCost) * 100));
-    }
-    return out;
-  });
-}
-
-// --- Threat-response suggestion ---
-// Given enemy live stats + my role + my owned items, suggest one situational
-// defensive item that addresses the dominant threat. Returns null if none.
-
-type ThreatKind = "antiheal" | "mr-squishy" | "mr-bruiser" | "armor-squishy" | "armor-bruiser" | "tenacity" | "anti-shield";
-/** Short labels for the overlay, which cannot show a tooltip. */
-const THREAT_SHORT: Record<ThreatKind, string> = {
-  antiheal: "Antiheal", "mr-squishy": "MR", "mr-bruiser": "MR", "armor-squishy": "Armor",
-  "armor-bruiser": "Armor", tenacity: "Tenacity", "anti-shield": "Shields",
-};
-interface ThreatSuggestion {
-  kind: ThreatKind;
-  itemId: number;
-  itemName: string;
-  reason: string;
-  topEnemyChamp?: string;
-}
-
-// Item DB for situational pick by role/profile.
-// Squishy = ADC / mage. Bruiser = top/jungle fighter / tank.
-const THREAT_ITEMS = {
-  antiheal_ad: { id: 3033, name: "Mortal Reminder" },
-  antiheal_ap: { id: 3165, name: "Morellonomicon" },
-  antiheal_sup: { id: 3011, name: "Chemtech Putrifier" },
-  mr_squishy_ad: { id: 3156, name: "Maw of Malmortius" },
-  mr_squishy_ap: { id: 4645, name: "Shadowflame" },
-  mr_squishy_generic: { id: 3814, name: "Edge of Night" },
-  mr_bruiser: { id: 4401, name: "Force of Nature" },
-  mr_tank: { id: 3065, name: "Spirit Visage" },
-  mr_aphunt: { id: 6035, name: "Silvermere Dawn" },
-  armor_squishy: { id: 3814, name: "Edge of Night" },
-  armor_squishy_ad: { id: 3026, name: "Guardian Angel" },
-  armor_bruiser: { id: 3143, name: "Randuin's Omen" },
-  armor_tank: { id: 3110, name: "Frozen Heart" },
-  armor_thorns: { id: 3075, name: "Thornmail" },
-  tenacity_boots: { id: 3111, name: "Mercury's Treads" },
-  tenacity_squishy: { id: 6035, name: "Silvermere Dawn" },
-  anti_shield: { id: 6609, name: "Serpent's Fang" },
-};
-
-// Items the user might already own that satisfy a threat category.
-// Used to skip suggestions when player already has coverage.
-const OWNED_COVERAGE: Record<ThreatKind, number[]> = {
-  "antiheal": [3033, 3165, 3011, 6664, 6675, 8001 /* Executioner's */ , 3123, 3036],
-  "mr-squishy": [3156, 4645, 3814, 6035, 3157 /* Zhonya — counts as panic but not MR */],
-  "mr-bruiser": [4401, 3065, 3001 /* Abyssal Mask */, 3194 /* Adaptive Helm */, 6035],
-  "armor-squishy": [3026, 3814, 3047, 6035],
-  "armor-bruiser": [3143, 3110, 3075, 3742 /* Dead Man's */, 3193 /* Gargoyle */],
-  "tenacity": [3111, 6035, 3742, 3194],
-  "anti-shield": [6609],
-};
-
-function isCarryRole(pos: string): boolean {
-  const p = pos.toLowerCase();
-  return p.startsWith("bot") || p.startsWith("ad") || p.startsWith("mid");
-}
-function isBruiserRole(pos: string): boolean {
-  const p = pos.toLowerCase();
-  return p.startsWith("top") || p.startsWith("jun");
-}
-function isSupportRole(pos: string): boolean {
-  const p = pos.toLowerCase();
-  return p.startsWith("uti") || p.startsWith("sup");
-}
-
-// --- Penetration advisor ---
-//
-// Every figure here is measured rather than modelled. Enemy resistance is their
-// champion's base plus per-level growth plus the magic resist / armor on the
-// items they are actually holding. The damage multiplier 100/(100+R) is exact
-// and — crucially — independent of the champion's ability ratios, so the gain a
-// penetration item buys can be stated as a real number instead of an estimate.
-// Comparing penetration against raw AP/AD would need the base-vs-ratio split of
-// a champion's damage, which is not public, so the advisor deliberately does
-// not make that claim.
-
-const PEN_ITEMS_AP = [3135, 3137, 3175, 3020];   // Void Staff, Cryptbloom, Spellslinger's, Sorcerer's
-const PEN_ITEMS_AD = [3036, 3033, 6694, 3035];   // Lord Dominik's, Mortal Reminder, Serylda's, Last Whisper
-
-interface PenetrationAdvice {
-  damageType: "ap" | "ad";
-  avgResist: number;
-  absorbedPercent: number;
-  itemId: number;
-  itemName: string;
-  gainPercent: number;
-  enemiesBuying: number;
+  return slots.map(s => ({
+    id: s.id,
+    name: getItemData(s.id)?.name ?? "",
+    goldCost: getItemData(s.id)?.gold ?? 0,
+    owned: ownsOrUpgraded(s.id, ownedItems),
+    category: s.category,
+  }));
 }
 
 function resistMultiplier(resist: number): number {
@@ -1968,267 +1810,6 @@ function sumItemStats(items: number[]): ItemStats {
     for (const k of Object.keys(total) as (keyof ItemStats)[]) total[k] += s[k];
   }
   return total;
-}
-
-// Returns [total resistance, resistance coming from items] or null if we do not
-// know the champion yet.
-function enemyResist(e: LiveGamePlayer, kind: "mr" | "armor"): [number, number] | null {
-  const base = championCache?.[e.champion_id.toString()]?.base;
-  if (!base) return null;
-  const level = e.live?.level ?? 1;
-  const items = sumItemStats(e.live?.items ?? []);
-  const fromItems = kind === "mr" ? items.magicResist : items.armor;
-  const fromChamp = kind === "mr"
-    ? base.spellblock + base.spellblockPerLevel * (level - 1)
-    : base.armor + base.armorPerLevel * (level - 1);
-  return [fromChamp + fromItems, fromItems];
-}
-
-function suggestPenetration(
-  myChampionId: number,
-  myItems: number[],
-  enemies: LiveGamePlayer[],
-  gameTime: number,
-): PenetrationAdvice | null {
-  if (gameTime < 10 * 60) return null;
-  const damageType: "ap" | "ad" = CHAMP_DAMAGE_TYPE[myChampionId] === "ap" ? "ap" : "ad";
-  const kind = damageType === "ap" ? "mr" : "armor";
-
-  const measured = enemies.map(e => enemyResist(e, kind)).filter((r): r is [number, number] => r != null);
-  if (measured.length < 3) return null;
-  const avgResist = measured.reduce((a, r) => a + r[0], 0) / measured.length;
-  const enemiesBuying = measured.filter(r => r[1] >= 25).length;
-
-  const mine = sumItemStats(myItems);
-  const myPercent = damageType === "ap" ? mine.magicPenPercent : mine.armorPenPercent;
-  const myFlat = damageType === "ap" ? mine.magicPen : mine.lethality;
-  const currentMult = resistMultiplier(effectiveResist(avgResist, myPercent, myFlat));
-
-  const owned = new Set(myItems);
-  let best: { id: number; gain: number } | null = null;
-  for (const id of damageType === "ap" ? PEN_ITEMS_AP : PEN_ITEMS_AD) {
-    if (owned.has(id)) continue;
-    const s = getItemData(id)?.stats;
-    if (!s) continue;
-    const after = effectiveResist(
-      avgResist,
-      myPercent + (damageType === "ap" ? s.magicPenPercent : s.armorPenPercent),
-      myFlat + (damageType === "ap" ? s.magicPen : s.lethality),
-    );
-    const gain = (resistMultiplier(after) / currentMult - 1) * 100;
-    if (!best || gain > best.gain) best = { id, gain };
-  }
-  // Percent penetration always looks good — Void Staff is worth ~10% more damage
-  // even against a team holding no magic resist at all — so a low bar would fire
-  // every game and mean nothing. 15% needs roughly 48 average resist, and pairing
-  // it with two enemies actually holding resist items keeps this to the case the
-  // advice is for: they committed to resistances, so you should answer.
-  if (!best || best.gain < 15 || enemiesBuying < 2) return null;
-
-  return {
-    damageType,
-    avgResist: Math.round(avgResist),
-    absorbedPercent: Math.round((1 - currentMult) * 100),
-    itemId: best.id,
-    itemName: getItemData(best.id)?.name || "",
-    gainPercent: Math.round(best.gain),
-    enemiesBuying,
-  };
-}
-
-// Anti-shield is not the same kind of decision as the branches in
-// suggestThreatResponse. Magic resist and armor are alternatives to each other
-// — you pick a resistance — whereas Serpent's Fang counters a mechanic, and
-// against two enchanters you may well want both. Ranked against them it lost
-// every time: to win on share of enemy threat, the enablers would have to hold
-// more than half of it, which two of five champions essentially never do. It
-// stayed at 0% across 600 simulated players in every scoring variant tried.
-// So it gets its own chip, like the penetration advice.
-function suggestAntiShield(
-  enemies: LiveGamePlayer[],
-  myItems: number[],
-  myPosition: string,
-  gameTime: number,
-): ThreatSuggestion | null {
-  if (gameTime < 8 * 60) return null;
-  // Serpent's Fang is for damage dealers, not tanks — but only rule someone out
-  // when the role is actually known. Modes without lanes report no position at
-  // all (73% of a 600-player sample), and blocking those blocked the advice
-  // everywhere it was measured.
-  if (myPosition && !isCarryRole(myPosition) && !isSupportRole(myPosition)) return null;
-  if (myItems.includes(THREAT_ITEMS.anti_shield.id)) return null;
-
-  const enablers = enemies.filter(e => {
-    if (!TRAIT_SHIELDERS.has(e.champion_id) || !e.live) return false;
-    const it = sumItemStats(e.live.items);
-    return it.abilityPower < 80 && it.attackDamage < 60;
-  });
-  if (enablers.length < 2) return null;
-
-  const names = enablers.slice(0, 2)
-    .map(e => championCache?.[e.champion_id.toString()]?.name || "?").join(", ");
-  return {
-    kind: "anti-shield",
-    itemId: THREAT_ITEMS.anti_shield.id,
-    itemName: THREAT_ITEMS.anti_shield.name,
-    reason: `${enablers.length} shielders (${names})`,
-  };
-}
-
-function suggestThreatResponse(
-  enemies: LiveGamePlayer[],
-  myItems: number[],
-  myPosition: string,
-  myChampionId: number,
-  gameTime: number,
-): ThreatSuggestion | null {
-  if (gameTime < 8 * 60) return null;
-  const enemiesWithLive = enemies.filter(e => e.live != null);
-  if (enemiesWithLive.length < 3) return null;
-  const owned = new Set(myItems);
-
-  // Threat score per enemy: weighted KDA × level. Caps at level/18 = 1.
-  const scored = enemiesWithLive.map(e => {
-    const l = e.live!;
-    const kda = l.kills + l.assists * 0.5 - l.deaths * 0.6;
-    const lvlFactor = 0.5 + (l.level / 18) * 0.5;
-    const goldFactor = Math.max(0.5, Math.min(1.6, l.total_gold / Math.max(1, gameTime / 60 * 380)));
-    return { player: e, score: Math.max(0.1, kda * lvlFactor * goldFactor), apMain: CHAMP_DAMAGE_TYPE[e.champion_id] === "ap" };
-  });
-  const totalScore = scored.reduce((a, b) => a + b.score, 0) || 1;
-
-  // Split each enemy's threat by the counterplay it demands, rather than
-  // letting one champion feed two competing branches. An enchanter used to
-  // inflate apThreat (pushing magic resist) *and* register as a shielder, and
-  // magic resist always won — but stacking MR against a Lulu answers nothing,
-  // because her damage is not what is killing you.
-  //
-  // Who counts as an enabler is read from their items rather than assumed:
-  // a Karma holding 220 AP is a damage threat, a Karma holding Moonstone and
-  // 40 AP is not. That reuses the verified item-stat table and adapts as they
-  // build, instead of freezing a judgement about how a champion "is played".
-  const ENABLER_AP_CUTOFF = 80;
-  const ENABLER_AD_CUTOFF = 60;
-  const enablers = scored.filter(x => {
-    if (!TRAIT_SHIELDERS.has(x.player.champion_id)) return false;
-    const it = sumItemStats(x.player.live?.items ?? []);
-    return it.abilityPower < ENABLER_AP_CUTOFF && it.attackDamage < ENABLER_AD_CUTOFF;
-  });
-  const enablerIds = new Set(enablers.map(x => x.player.champion_id));
-  const shieldThreat = enablers.reduce((a, b) => a + b.score, 0) / totalScore;
-
-  // Damage threat excludes the enablers: their score already went to shields.
-  const damageScored = scored.filter(x => !enablerIds.has(x.player.champion_id));
-  const damageTotal = damageScored.reduce((a, b) => a + b.score, 0) || 1;
-  const damageShare = 1 - shieldThreat;
-  const apThreat = (damageScored.filter(s => s.apMain).reduce((a, b) => a + b.score, 0) / damageTotal) * damageShare;
-  const adThreat = damageShare - apThreat;
-  const topEnemy = scored.slice().sort((a, b) => b.score - a.score)[0];
-  const topEnemyName = championCache?.[topEnemy.player.champion_id.toString()]?.name || "enemy";
-
-  // Each branch below contributes a candidate scored as "how much of the enemy
-  // team is this threat", so they can be compared instead of racing.
-  //
-  // The old code returned on the first matching branch, and the first branch
-  // fired whenever a single enemy was in TRAIT_HEALERS — a 56-champion set that
-  // covers a third of the roster, present in 82.5% of teams across 60 sampled
-  // games. The result was that antiheal was the only advice this ever gave, and
-  // the MR / armor / tenacity / shield branches were unreachable in practice.
-  //
-  // Scoring also removes the need for an arbitrary healer threshold: a fed
-  // Aatrox carries a high threat score and wins on merit, while a 0/7 Warwick
-  // scores near zero and loses to whatever is actually killing you.
-  // Scores are raw shares of enemy threat. Normalising each by its own trigger
-  // bar was tried and measured worse: dividing by the low healing bar inflated
-  // antiheal from 20% to 43% of all suggestions across 600 simulated players.
-  const candidates: { score: number; suggestion: ThreatSuggestion }[] = [];
-  const teamSize = Math.max(enemies.length, 1);
-
-  // 1) Antiheal
-  // Enablers were already charged to the shield bucket; counting them here too
-  // would let one Seraphine push both antiheal and anti-shield.
-  const healers = enemies.filter(e => TRAIT_HEALERS.has(e.champion_id) && !enablerIds.has(e.champion_id));
-  if (healers.length >= 1 && !OWNED_COVERAGE.antiheal.some(id => owned.has(id))) {
-    const healerIds = new Set(healers.map(e => e.champion_id));
-    const healThreat = scored.filter(x => healerIds.has(x.player.champion_id))
-      .reduce((a, b) => a + b.score, 0) / totalScore;
-    // Floor: healing has to be a real part of what is killing you, not just
-    // present on the enemy roster.
-    if (healThreat >= 0.25) {
-      const myIsAp = CHAMP_DAMAGE_TYPE[myChampionId] === "ap";
-      const isSup = isSupportRole(myPosition);
-      const pick = isSup ? THREAT_ITEMS.antiheal_sup : (myIsAp ? THREAT_ITEMS.antiheal_ap : THREAT_ITEMS.antiheal_ad);
-      const names = healers.slice(0, 2).map(e => championCache?.[e.champion_id.toString()]?.name || "?").join(", ");
-      candidates.push({
-        score: healThreat,
-        suggestion: { kind: "antiheal", itemId: pick.id, itemName: pick.name, reason: `Heavy healing (${names})` },
-      });
-    }
-  }
-
-  // 2) Heavy AP threat
-  if (apThreat >= 0.55 && !OWNED_COVERAGE["mr-squishy"].some(id => owned.has(id))
-    && !OWNED_COVERAGE["mr-bruiser"].some(id => owned.has(id))) {
-    let pick;
-    if (isCarryRole(myPosition)) {
-      pick = CHAMP_DAMAGE_TYPE[myChampionId] === "ap" ? THREAT_ITEMS.mr_squishy_ap : THREAT_ITEMS.mr_squishy_ad;
-    } else if (isBruiserRole(myPosition)) {
-      pick = THREAT_ITEMS.mr_bruiser;
-    } else {
-      pick = THREAT_ITEMS.mr_squishy_generic;
-    }
-    const kind = isBruiserRole(myPosition) ? "mr-bruiser" : "mr-squishy";
-    candidates.push({
-      score: apThreat,
-      suggestion: {
-        kind: kind as ThreatKind,
-        itemId: pick.id, itemName: pick.name,
-        reason: `${Math.round(apThreat * 100)}% AP threat · ${topEnemyName} carrying`,
-        topEnemyChamp: topEnemyName,
-      },
-    });
-  }
-
-  // 3) Heavy AD threat
-  if (adThreat >= 0.65 && !OWNED_COVERAGE["armor-squishy"].some(id => owned.has(id))
-    && !OWNED_COVERAGE["armor-bruiser"].some(id => owned.has(id))) {
-    let pick;
-    if (isCarryRole(myPosition)) {
-      pick = CHAMP_DAMAGE_TYPE[myChampionId] === "ap" ? THREAT_ITEMS.armor_squishy : THREAT_ITEMS.armor_squishy_ad;
-    } else if (isBruiserRole(myPosition)) {
-      pick = THREAT_ITEMS.armor_bruiser;
-    } else {
-      pick = THREAT_ITEMS.armor_squishy;
-    }
-    const kind = isBruiserRole(myPosition) ? "armor-bruiser" : "armor-squishy";
-    candidates.push({
-      score: adThreat,
-      suggestion: {
-        kind: kind as ThreatKind,
-        itemId: pick.id, itemName: pick.name,
-        reason: `${Math.round(adThreat * 100)}% AD threat · ${topEnemyName} carrying`,
-        topEnemyChamp: topEnemyName,
-      },
-    });
-  }
-
-  // 4) Heavy hard CC
-  const ccCount = enemies.filter(e => TRAIT_HARD_CC.has(e.champion_id)).length;
-  if (ccCount >= 3 && !OWNED_COVERAGE.tenacity.some(id => owned.has(id))) {
-    candidates.push({
-      score: ccCount / teamSize,
-      suggestion: {
-        kind: "tenacity",
-        itemId: THREAT_ITEMS.tenacity_boots.id,
-        itemName: THREAT_ITEMS.tenacity_boots.name,
-        reason: `${ccCount} hard-CC champs — get tenacity`,
-      },
-    });
-  }
-
-  if (!candidates.length) return null;
-  candidates.sort((a, b) => b.score - a.score);
-  return candidates[0].suggestion;
 }
 
 function stripHtml(html: string): string {
@@ -2454,13 +2035,9 @@ function SkillPanel({ priority, levels, championId }: { priority: string[]; leve
   );
 }
 
-function BuildSequencePanel({ slots, nextSlot, currentGold, threat, antiShield, penetration, alternatives, currentCoreIds }: {
+function BuildSequencePanel({ slots, currentGold, alternatives, currentCoreIds }: {
   slots: BuildSlot[];
-  nextSlot: BuildSlot | undefined;
   currentGold: number;
-  threat?: ThreatSuggestion | null;
-  antiShield?: ThreatSuggestion | null;
-  penetration?: PenetrationAdvice | null;
   alternatives?: ItemOption[];
   currentCoreIds?: number[];
 }) {
@@ -2480,63 +2057,15 @@ function BuildSequencePanel({ slots, nextSlot, currentGold, threat, antiShield, 
       </div>
       <div className="bs-strip">
         {slots.map((slot, i) => (
-          <div key={slot.id + "_" + i} className={`bs-slot bs-slot-${slot.state} bs-slot-${slot.category}`}>
+          <div key={slot.id + "_" + i} className={`bs-slot ${slot.owned ? "bs-slot-owned" : "bs-slot-future"} bs-slot-${slot.category}`}>
             <div className="bs-icon-wrap">
               <img src={itemIconUrl(slot.id)} alt={slot.name} className="bs-icon" />
-              {slot.state === "owned" && <span className="bs-check"><CheckIcon size={10} /></span>}
-              {slot.state === "next" && (
-                <span className="bs-progress-ring" style={{ background: `conic-gradient(var(--accent-gold) ${(slot.progressPct ?? 0) * 3.6}deg, transparent 0deg)` }} />
-              )}
+              {slot.owned && <span className="bs-check"><CheckIcon size={10} /></span>}
             </div>
             <span className="bs-name" title={slot.name}>{slot.name || `#${slot.id}`}</span>
-            {slot.state === "next" && slot.goldNeeded != null && slot.goldNeeded > 0 && (
-              <span className="bs-need">{slot.goldNeeded}g</span>
-            )}
-            {slot.state === "next" && slot.goldNeeded === 0 && (
-              <span className="bs-ready">READY</span>
-            )}
           </div>
         ))}
       </div>
-      {nextSlot && nextSlot.goldCost > 0 && (
-        <div className="bs-progress-bar-wrap">
-          <div className="bs-progress-bar" style={{ width: `${nextSlot.progressPct ?? 0}%` }} />
-        </div>
-      )}
-      {penetration && (
-        <div className={`bs-pen bs-pen-${penetration.damageType}`}>
-          <img src={itemIconUrl(penetration.itemId)} alt={penetration.itemName} className="bs-threat-icon" />
-          <div className="bs-threat-text">
-            <span className="bs-pen-label">
-              PENETRATION · {penetration.itemName} <b>+{penetration.gainPercent}% dmg</b>
-            </span>
-            <span className="bs-threat-reason">
-              {penetration.enemiesBuying > 0
-                ? `${penetration.enemiesBuying} enemies stacking ${penetration.damageType === "ap" ? "MR" : "armor"} · `
-                : ""}
-              avg {penetration.damageType === "ap" ? "MR" : "armor"} {penetration.avgResist} absorbs {penetration.absorbedPercent}% of your damage
-            </span>
-          </div>
-        </div>
-      )}
-      {antiShield && (
-        <div className="bs-threat bs-threat-anti-shield">
-          <img src={itemIconUrl(antiShield.itemId)} alt={antiShield.itemName} className="bs-threat-icon" />
-          <div className="bs-threat-text">
-            <span className="bs-threat-label">CONSIDER · {antiShield.itemName}</span>
-            <span className="bs-threat-reason">{antiShield.reason}</span>
-          </div>
-        </div>
-      )}
-      {threat && (
-        <div className={`bs-threat bs-threat-${threat.kind}`}>
-          <img src={itemIconUrl(threat.itemId)} alt={threat.itemName} className="bs-threat-icon" />
-          <div className="bs-threat-text">
-            <span className="bs-threat-label">CONSIDER · {threat.itemName}</span>
-            <span className="bs-threat-reason">{threat.reason}</span>
-          </div>
-        </div>
-      )}
       {visibleAlts.length > 0 && (
         <div className="bs-alts">
           <span className="bs-alts-label">ALT PATHS</span>
@@ -2603,7 +2132,7 @@ function RankEmblem({ rank, size = 20 }: { rank: string; size?: number }) {
   );
 }
 
-function ChampionIcon({ championId, size = 36, className = "" }: { championId: number; size?: number; className?: string }) {
+export function ChampionIcon({ championId, size = 36, className = "" }: { championId: number; size?: number; className?: string }) {
   const info = useChampionName(championId);
   if (!info || championId <= 0) {
     return <div className={`champ-icon-empty ${className}`} style={{ width: size, height: size }} />;
@@ -2637,6 +2166,15 @@ const OVERLAY_POSITIONS = [
   { value: "center", label: "Center" }, { value: "off", label: "Off" },
 ];
 
+/** What the small in-game box can show: the player's own numbers only. */
+type MiniStat = "cs_min" | "gold_min" | "cs" | "kda" | "kp" | "vision" | "goal";
+const MINI_STATS: { key: MiniStat; label: string }[] = [
+  { key: "cs_min", label: "CS/min" }, { key: "gold_min", label: "Gold/min" }, { key: "cs", label: "CS" },
+  { key: "kda", label: "KDA" }, { key: "kp", label: "Kill participation" }, { key: "vision", label: "Vision score" },
+  { key: "goal", label: "Your goal" },
+];
+const MINI_POSITIONS = [{ value: "same", label: "With the overlay" }, ...OVERLAY_POSITIONS.filter(p => p.value !== "off")];
+
 const OVERLAY_SCALES = [80, 90, 100, 110, 120, 130].map(v => ({ value: String(v), label: `${v}%` }));
 const CUE_VOLUMES = [20, 40, 60, 80, 100].map(v => ({ value: String(v), label: `${v}%` }));
 const VIDEO_ENCODERS = [
@@ -2657,15 +2195,10 @@ const BUILD_LABEL = [
 const BUILD_LABEL_TITLE = "Build number = the GitHub Actions run that built it; the code is commit " + (__BUILD_INFO__.sha || "(local)");
 
 /** Settings live behind the gear instead of a toolbar row on every screen. */
-function SettingsMenu({ state, overlayPos, onOverlayPos }: {
-  state: AppState; overlayPos: string; onOverlayPos: (p: string) => void;
-}) {
+function SettingsMenu({ state }: { state: AppState }) {
   const [open, setOpen] = useState(false);
   const ref = useDismiss(open, () => setOpen(false));
   const set = (cmd: string, args: Record<string, unknown>) => invoke(cmd, args).catch(() => {});
-  const setCues = (change: { objectives?: boolean; recall?: boolean; wards?: boolean; items?: boolean; volume?: number }) => set("set_voice_cues", {
-    objectives: state.cue_objectives, recall: state.cue_recall, wards: state.cue_wards, items: state.cue_items, volume: state.cue_volume, ...change,
-  });
   return (
     <div className="settings-anchor" ref={ref}>
       <button type="button" className={`q-btn q-btn-secondary q-btn-icon ${open ? "is-on" : ""}`}
@@ -2683,29 +2216,17 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
           </div>
           <div className="settings-group">
             <h4 className="q-label">In game</h4>
-            <Toggle label="Voice cues" hint={IN_GAME_ADVICE ? "Recall ready, objective spawns, wards" : "Objective spawns"}
+            <Toggle label="Voice cues" hint="30 s before dragon, Baron, Herald, Voidgrubs"
               checked={state.tts_enabled} onChange={() => set("set_tts_enabled", { enabled: !state.tts_enabled })} />
             {state.tts_enabled && (
               <div className="settings-sub">
-                <Toggle label="Objectives" hint="30 s before dragon, Baron, Herald, Voidgrubs"
-                  checked={state.cue_objectives} onChange={() => setCues({ objectives: !state.cue_objectives })} />
-                {IN_GAME_ADVICE && (
-                  <>
-                    <Toggle label="Recall" hint="When you can afford the next item"
-                      checked={state.cue_recall} onChange={() => setCues({ recall: !state.cue_recall })} />
-                    <Toggle label="Wards" hint="Low vision with a Control Ward in your bag"
-                      checked={state.cue_wards} onChange={() => setCues({ wards: !state.cue_wards })} />
-                    <Toggle label="Enemy items" hint="When an enemy finishes an item"
-                      checked={state.cue_items} onChange={() => setCues({ items: !state.cue_items })} />
-                  </>
-                )}
                 <div className="settings-row">
                   <span className="settings-row-label">Volume</span>
                   <span className="settings-inline">
                     <Select label="Voice cue volume" value={String(state.cue_volume)} options={CUE_VOLUMES}
-                      onChange={(v) => setCues({ volume: Number(v) })} />
+                      onChange={(v) => set("set_cue_volume", { volume: Number(v) })} />
                     <button type="button" className="q-btn q-btn-secondary settings-test"
-                      onClick={() => set("speak", { text: "Drake spawning in 30 seconds", kind: "test" })}>Test</button>
+                      onClick={() => set("speak", { text: "Drake spawning in 30 seconds", test: true })}>Test</button>
                   </span>
                 </div>
               </div>
@@ -2722,11 +2243,32 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
             </div>
             <div className="settings-row">
               <span className="settings-row-label">Overlay <span className="settings-row-hint">hold TAB</span></span>
-              <Select label="Overlay position" value={overlayPos} options={OVERLAY_POSITIONS}
-                onChange={(position) => { onOverlayPos(position); set("set_overlay_position", { position }); }} />
+              <Select label="Overlay position" value={state.overlay_position} options={OVERLAY_POSITIONS}
+                onChange={(position) => set("set_overlay_position", { position })} />
             </div>
-            <Toggle label="CS and gold per minute" hint={overlayPos === "off" ? "Needs the overlay to be on" : "Always on screen during a game"}
+            <Toggle label="Small stats box" hint="Your own numbers, without holding TAB"
               checked={state.live_stats} onChange={() => set("set_live_stats", { enabled: !state.live_stats })} />
+            {state.live_stats && (
+              <div className="settings-sub">
+                <div className="mini-picks" role="group" aria-label="What the small box shows">
+                  {MINI_STATS.map(m => {
+                    const on = state.mini_stats.includes(m.key);
+                    return (
+                      <button key={m.key} type="button" className={`mini-pick ${on ? "is-on" : ""}`} aria-pressed={on}
+                        onClick={() => {
+                          const stats = on ? state.mini_stats.filter(k => k !== m.key) : [...state.mini_stats, m.key];
+                          if (stats.length > 0) set("set_mini_box", { stats, position: state.mini_position });
+                        }}>{m.label}</button>
+                    );
+                  })}
+                </div>
+                <div className="settings-row">
+                  <span className="settings-row-label">Position</span>
+                  <Select label="Small box position" value={state.mini_position} options={MINI_POSITIONS}
+                    onChange={(position) => set("set_mini_box", { stats: state.mini_stats, position })} />
+                </div>
+              </div>
+            )}
             <div className="settings-row">
               <span className="settings-row-label">Overlay size</span>
               <Select label="Overlay size" value={String(Math.round((state.overlay_scale ?? 1) * 100))}
@@ -2771,6 +2313,18 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
           )}
           <div className="settings-group">
             <div className="settings-row">
+              <span className="settings-row-label">Compare me with</span>
+              <Select label="Rank to compare with" value={state.compare_rank}
+                options={[
+                  { value: "own", label: `My own rank (${titleCase(tierToCompare({ compare_rank: "own", ranked: state.ranked }))})` },
+                  ...TIERS.map(t => ({ value: t as string, label: titleCase(t) })),
+                ]}
+                onChange={(rank) => set("set_compare_rank", { rank })} />
+            </div>
+            <p className="settings-note">Averages per role in ranked solo games, measured {MEASURED}. Used for areas to improve, suggested goals and after each game.</p>
+          </div>
+          <div className="settings-group">
+            <div className="settings-row">
               <span className="settings-row-label">Region <span className="settings-row-hint">for OP.GG data</span></span>
               <Select label="Region" value={state.region} options={REGIONS}
                 onChange={(region) => set("set_region", { region })} />
@@ -2786,6 +2340,34 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
   );
 }
 
+/** The rank whose averages the player is compared with. */
+function tierToCompare({ compare_rank, ranked }: Pick<AppState, "compare_rank" | "ranked">): Tier {
+  if (isTier(compare_rank)) return compare_rank;
+  const own = ranked?.tier.toUpperCase() ?? "";
+  return isTier(own) ? own : "GOLD";
+}
+
+/** Starts League through the Riot Client. The app connects by itself once
+ *  someone is logged in. */
+function StartLeague({ onError }: { onError: (msg: string) => void }) {
+  const [starting, setStarting] = useState(false);
+  useEffect(() => {
+    if (!starting) return;
+    // Long enough for the client to open and patch; then it can be tried again.
+    const t = setTimeout(() => setStarting(false), 60000);
+    return () => clearTimeout(t);
+  }, [starting]);
+  const start = async () => {
+    setStarting(true);
+    try { await invoke("launch_league"); } catch (e) { setStarting(false); onError(String(e)); }
+  };
+  return (
+    <button type="button" className="q-btn q-btn-primary" disabled={starting} onClick={start}>
+      {starting ? "Starting League…" : "Start League"}
+    </button>
+  );
+}
+
 function App() {
   const [state, setState] = useState<AppState>({
     status: "disconnected", summoner_name: null, champion_id: null, champion_locked: false,
@@ -2794,26 +2376,35 @@ function App() {
     draft: null, ranked: null, lp_history: [], ban_suggestions: [], prediction: null,
     match_history: [], live_game: null, post_game: null,
     game_mode: "classic", aram_bench: [], advice: null, ban_phase_active: false,
-    auto_apply: true, tts_enabled: false, cue_objectives: true, cue_recall: true, cue_wards: true, cue_items: true, cue_volume: 100, video_encoder: "auto", gpu_encoder_failed: false, record_games: false, match_found_notify: true, close_to_tray: true, live_stats: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
-    game_goal: null, goal_history: [], team_items: null, overlay_scale: 1, overlay_opacity: 0.9,
+    auto_apply: true, tts_enabled: false, cue_volume: 100, video_encoder: "auto", gpu_encoder_failed: false, record_games: false, match_found_notify: true, close_to_tray: true, live_stats: true, mini_stats: ["cs_min", "gold_min"], mini_position: "same", overlay_position: "top-left", recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", compare_rank: "own", flash_key_detected: null,
+    game_goal: null, goal_history: [], mistake_history: [], team_items: null, overlay_scale: 1, overlay_opacity: 0.9,
   });
   const [runesLoaded, setRunesLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [playerProfile, setPlayerProfile] = useState<{ name: string; rank: string; matches: MatchHistoryEntry[] } | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
-  const [updateAvailable, setUpdateAvailable] = useState<{ version: string; update: Awaited<ReturnType<typeof check>> } | null>(null);
-  const [updating, setUpdating] = useState(false);
   const errorTimeout = useRef<number | null>(null);
-  // The backend does not report the overlay position (it is not persisted),
-  // so the menu keeps it here; the backend starts at top-left too.
-  const [overlayPos, setOverlayPos] = useState("top-left");
   const recordings = useRecordings();
-  const [watching, setWatching] = useState<{ id: string; at?: number } | null>(null);
+  const [watching, setWatching] = useState<{ id: string; at?: number; review?: { title: string; items: ReviewItem[]; index: number } } | null>(null);
+  const [page, setPage] = useState<"home" | "games" | "progress">("home");
   const [champMap, setChampMap] = useState<ChampionMap>({});
   const watch = (rec: Recording, at?: number) => setWatching({ id: rec.id, at });
+  const startReview = (title: string, items: ReviewItem[]) => {
+    if (items.length > 0) setWatching({ id: items[0].recId, at: items[0].from, review: { title, items, index: 0 } });
+  };
+  const reviewAt = (index: number) => setWatching(w => w?.review
+    ? { id: w.review.items[index].recId, at: w.review.items[index].from, review: { ...w.review, index } } : w);
   // Follows the live list, so Keep reflects at once and a deletion closes it.
   const watchedRec = watching ? recordings.find(r => r.id === watching.id) ?? null : null;
   const recordingFor = (gameId: number) => gameId > 0 ? recordings.find(r => r.game_id === gameId) : undefined;
+
+  // Games whose mistakes are known, for the habits on the home screen.
+  const tracked = useMemo(() => trackedGames(state.mistake_history, recordings,
+    id => state.match_history.some(m => m.game_id === id && GOAL_QUEUES.includes(m.queue_id) && m.duration_secs > 300)),
+  [state.mistake_history, recordings, state.match_history]);
+  const lpWeek = weekLp(state.lp_history);
+  const compareTier = tierToCompare(state);
+  const ownTier = tierToCompare({ compare_rank: "own", ranked: state.ranked });
 
   const championInfo = useChampionName(state.champion_id);
   useEffect(() => {
@@ -2863,13 +2454,6 @@ function App() {
       loadItemData();
     });
     const unlisten = listen<AppState>("app-state-changed", (e) => setState(e.payload));
-    // Update check disabled in this fork: the updater points at upstream's
-    // releases, and installing one would replace the fork's item set changes.
-    if (UPSTREAM_UPDATES) {
-      check().then(update => {
-        if (update) setUpdateAvailable({ version: update.version, update });
-      }).catch(() => {});
-    }
     return () => { unlisten.then(fn => fn()); };
   }, []);
 
@@ -2893,22 +2477,13 @@ function App() {
     try { await invoke("apply_build_now"); return true; } catch (e: any) { showError(String(e)); return false; }
   }
 
-  async function handleUpdate() {
-    if (!updateAvailable?.update) return;
-    setUpdating(true);
-    try {
-      await updateAvailable.update.downloadAndInstall();
-      await relaunch();
-    } catch (e: any) {
-      showError(`Update failed: ${String(e)}`);
-      setUpdating(false);
-    }
-  }
-
   const isConnected = state.status !== "disconnected";
   const inChampSelect = state.status === "champ_select";
   const inGame = state.status === "in_game";
   const inPostGame = state.status === "post_game";
+  // Without the client: the last player's own games, once there are any.
+  const offline = !isConnected && state.match_history.length > 0;
+  const inLobby = (isConnected || offline) && !inChampSelect && !inGame && !inPostGame;
   const hasChampion = state.champion_id && state.champion_id > 0 && championInfo;
   const hasBuild = state.build;
   const isAram = state.game_mode === "aram";
@@ -2920,19 +2495,17 @@ function App() {
 
   return (
     <main className="app">
-      {updateAvailable && (
-        <div className="update-banner">
-          <span>v{updateAvailable.version} available</span>
-          <button onClick={handleUpdate} disabled={updating} className="update-btn">
-            {updating ? "Updating..." : "Update & Restart"}
-          </button>
-        </div>
-      )}
       {/* Header */}
       <header className="header" data-tauri-drag-region>
         <div className="header-left" data-tauri-drag-region>
           <img className="logo" src={logoUrl} alt="" width={28} height={28} draggable={false} />
           <span className="app-title">QueryLoL</span>
+          {inLobby && state.match_history.length > 0 && (
+            <div className="home-tabs">
+              <Segmented label="Page" value={page} onChange={setPage}
+                options={[{ value: "home", label: "Home" }, { value: "games", label: "Games" }, { value: "progress", label: "Progress" }]} />
+            </div>
+          )}
         </div>
         <div className="header-phase" data-tauri-drag-region>
           <span className={`status-dot status-${state.status}`} />
@@ -2940,21 +2513,24 @@ function App() {
           {isConnected && <span className="header-phase-region">· {REGIONS.find(r => r.value === state.region)?.label ?? state.region.toUpperCase()}</span>}
         </div>
         <div className="header-right">
-          {isConnected && state.summoner_name && (
+          {(isConnected || offline) && state.summoner_name && (
             <span className="summoner-name">{state.summoner_name}</span>
           )}
-          {isConnected && state.ranked && state.ranked.tier !== "UNRANKED" && (
+          {(isConnected || offline) && state.ranked && state.ranked.tier !== "UNRANKED" && (
             <span className={`ranked-badge rank-${state.ranked.tier.toLowerCase()}`}>
               <RankEmblem rank={state.ranked.tier} size={16} />
               {titleCase(state.ranked.tier)} {state.ranked.rank} &middot; {state.ranked.lp} LP
             </span>
           )}
-          {isConnected && <SettingsMenu state={state} overlayPos={overlayPos} onOverlayPos={setOverlayPos} />}
+          {inLobby && page === "home" && lpWeek !== null && lpWeek !== 0 && (
+            <span className="home-week">{lpWeek > 0 ? "up" : "down"} {Math.abs(lpWeek)} LP this week</span>
+          )}
+          {(isConnected || offline) && <SettingsMenu state={state} />}
         </div>
       </header>
 
       {/* Disconnected - waiting for LoL client */}
-      {!isConnected && (
+      {!isConnected && !offline && (
         <section className="section-connect">
           <div className="connect-card">
             <div className="hero-logo">Q</div>
@@ -2965,6 +2541,7 @@ function App() {
               <div className="scanning-dot" />
               <span className="scanning-text">Scanning for League Client</span>
             </div>
+            <StartLeague onError={showError} />
 
             <div className="connect-controls">
               <Select label="Region" prefix="Region" value={state.region} options={REGIONS}
@@ -2996,30 +2573,40 @@ function App() {
       )}
 
       {/* Waiting / Match History */}
-      {isConnected && !inChampSelect && !inGame && !inPostGame && (
-        <section className="section-lobby">
+      {inLobby && (
+        <section className="section-lobby" key={page}>
           {state.match_history.length > 0 ? (
             <>
               <LobbyBackground history={playedHistory} />
-              <DailySummary history={playedHistory} lpHistory={state.lp_history} />
+              {offline && (
+                <div className="offline-bar">
+                  <span>League isn't running, so this is from your last session.</span>
+                  <StartLeague onError={showError} />
+                </div>
+              )}
               <TiltGate history={playedHistory} />
-              <div className="lobby-grid">
+              {page === "home" && (
+                <Home offline={offline} history={playedHistory} goal={state.game_goal} outcomes={state.goal_history} tracked={tracked} tier={compareTier} ownTier={ownTier}
+                  recordings={recordings} recordingFor={recordingFor} onReview={startReview} onWatch={watch} onAll={() => setPage("games")} />
+              )}
+              {page === "progress" && <div className="lobby-grid">
                 {/* Your champions and what to improve on the left; this week's goal
                     and LP on the right, so the two columns end close together. */}
                 <div className="lobby-side">
                   <ChampionPool history={playedHistory} />
-                  {state.ranked && <ImprovementPanel history={playedHistory} ranked={state.ranked} />}
+                  <ImprovementPanel history={playedHistory} tier={compareTier} />
                 </div>
                 <div className="lobby-side">
-                  <GoalPanel goal={state.game_goal} outcomes={state.goal_history} history={playedHistory} ranked={state.ranked} />
+                  <GoalPanel goal={state.game_goal} outcomes={state.goal_history} history={playedHistory} tier={compareTier} />
                   {state.lp_history.length >= 2 && <LpChart history={state.lp_history} />}
                 </div>
-              </div>
-              {state.recording_supported && (recordings.length > 0 || state.record_games) && (
+              </div>}
+              {page === "games" && <DailySummary history={playedHistory} lpHistory={state.lp_history} />}
+              {page === "games" && state.recording_supported && (recordings.length > 0 || state.record_games) && (
                 <RecordingsLibrary recordings={recordings} recordingOn={state.record_games}
                   permission={state.recording_permission} status={state.recording} champions={champMap} iconUrl={championIconUrl} onWatch={watch} />
               )}
-              <MatchHistoryView history={state.match_history} recordingFor={recordingFor} onWatch={watch} />
+              {page === "games" && <MatchHistoryView history={state.match_history} recordingFor={recordingFor} onWatch={watch} />}
             </>
           ) : (
             <div className="section-waiting">
@@ -3239,14 +2826,15 @@ function App() {
       {/* Post-game summary */}
       {inPostGame && state.post_game && (
         <PostGameView stats={state.post_game} showBack={true} onViewPlayer={viewPlayer}
-          recording={recordingFor(state.post_game.game_id)} onWatch={watch}
+          recording={recordingFor(state.post_game.game_id)} onWatch={watch} onReview={startReview} compareTier={compareTier} ownTier={ownTier}
           recordingError={state.record_games ? state.recording.error : null}
           goalOutcome={state.goal_history.find(o => o.game_id === state.post_game?.game_id)} />
       )}
 
       {watchedRec && (
-        <RecordingPlayer key={`${watchedRec.id}-${watching?.at ?? 0}`} rec={watchedRec} startAt={watching?.at}
-          champions={champMap} onClose={() => setWatching(null)} />
+        <RecordingPlayer key={watching?.review ? `review-${watchedRec.id}` : `${watchedRec.id}-${watching?.at ?? 0}`}
+          rec={watchedRec} startAt={watching?.at} champions={champMap} onClose={() => setWatching(null)}
+          review={watching?.review && { ...watching.review, onIndex: reviewAt, onFullGame: at => setWatching({ id: watchedRec.id, at }) }} />
       )}
 
       {/* Loading overlay */}
@@ -3302,7 +2890,7 @@ function App() {
 
 // --- Components ---
 
-function ChampionNameLabel({ championId, fallback }: { championId: number; fallback: string }) {
+export function ChampionNameLabel({ championId, fallback }: { championId: number; fallback: string }) {
   const info = useChampionName(championId);
   return <span className="draft-champ-name">{info?.name || fallback}</span>;
 }
@@ -3477,7 +3065,7 @@ function gameRole(m: MatchHistoryEntry): RoleKey | null {
   return normalizeRoleKey(pos);
 }
 
-function analyzeChampionPool(history: MatchHistoryEntry[]): PoolRole[] {
+export function analyzeChampionPool(history: MatchHistoryEntry[]): PoolRole[] {
   const byRole = new Map<RoleKey, MatchHistoryEntry[]>();
   for (const m of history) {
     // > 5 minutes also drops remakes.
@@ -3787,13 +3375,12 @@ function inferMainRole(games: MatchHistoryEntry[]): { role: string | null; confi
 }
 
 /** Role keys as players say them. */
-function roleName(role: string): string {
+export function roleName(role: string): string {
   return ({ TOP: "top", JUNGLE: "jungle", MIDDLE: "mid", BOTTOM: "bot", UTILITY: "support" } as Record<string, string>)[role] ?? role.toLowerCase();
 }
 
-function ImprovementPanel({ history, ranked }: { history: MatchHistoryEntry[]; ranked: RankedInfo }) {
-  const tierKey = ranked.tier.toUpperCase();
-  const tierLabel = ranked.tier.charAt(0).toUpperCase() + ranked.tier.slice(1).toLowerCase();
+function ImprovementPanel({ history, tier }: { history: MatchHistoryEntry[]; tier: Tier }) {
+  const tierLabel = titleCase(tier);
 
   // Prefer ranked (solo/duo + flex). If we have <5, fall back to ranked +
   // normal draft / quickplay (still on Summoner's Rift) so players who don't
@@ -3812,9 +3399,7 @@ function ImprovementPanel({ history, ranked }: { history: MatchHistoryEntry[]; r
   // of games on one role) to avoid mislabeling a true autofill / split player.
   const { role, confidence } = inferMainRole(games);
   const useRole = role && confidence >= 0.5 ? role : null;
-  const bench = useRole
-    ? getRoleAdjustedBenchmark(ranked.tier, useRole)
-    : (ELO_BENCHMARKS[tierKey] || ELO_BENCHMARKS.GOLD);
+  const bench = benchmark(tier, useRole ? normalizeRoleKey(useRole) : null);
   const roleLabel = useRole ?? null;
 
   // For supports, deprioritize CS/min — it's not a real lever and the benchmark
@@ -3849,8 +3434,9 @@ function ImprovementPanel({ history, ranked }: { history: MatchHistoryEntry[]; r
   check(avgKda, bench.kda, "KDA", avgKda.toFixed(1), bench.kda.toFixed(1), "Focus on dying less in trades and teamfights");
   check(avgGoldMin, bench.gold_min, "Gold/min", Math.round(avgGoldMin).toString(), Math.round(bench.gold_min).toString(), "Improve CS and look for plate gold");
 
-  if (avgDeaths > 5.5) {
-    priorities.push({ metric: "Deaths", gap: (avgDeaths - 4.5) / 4.5, yours: avgDeaths.toFixed(1) + "/game", target: "<5", tip: getTip(r, "Deaths", "Review positioning and map awareness") });
+  const moreDeaths = (avgDeaths - bench.deaths) / bench.deaths;
+  if (moreDeaths > 0.05) {
+    priorities.push({ metric: "Deaths", gap: moreDeaths, yours: avgDeaths.toFixed(1), target: bench.deaths.toFixed(1), tip: getTip(r, "Deaths", "Review positioning and map awareness") });
   }
 
   priorities.sort((a, b) => b.gap - a.gap);
@@ -3882,7 +3468,7 @@ function ImprovementPanel({ history, ranked }: { history: MatchHistoryEntry[]; r
             On track across the board for {tierLabel}{roleLabel ? ` ${roleName(roleLabel)}` : ""}
           </div>
           <div className="improve-empty-body">
-            Closest to baseline: <strong>{closest.metric}</strong> at {closest.fmt(closest.val)} (target {closest.fmt(closest.ref)}, +{(closest.lead * 100).toFixed(0)}%).
+            Closest to baseline: <strong>{closest.metric}</strong> at {closest.fmt(closest.val)} (target {closest.fmt(closest.ref)}, {closest.lead < 0 ? "−" : "+"}{Math.abs(closest.lead * 100).toFixed(0)}%).
             Focus on macro: objective tempo, warding before fights, and teamfight positioning.
           </div>
         </div>
@@ -3913,8 +3499,9 @@ function ImprovementPanel({ history, ranked }: { history: MatchHistoryEntry[]; r
 
 // --- Per-game goal ---
 
-const GOAL_METRICS: Record<GoalMetric, { label: string; unit: string; atMost: boolean; decimals: number; step: number; percent: boolean }> = {
+export const GOAL_METRICS: Record<GoalMetric, { label: string; unit: string; atMost: boolean; decimals: number; step: number; percent: boolean }> = {
   deaths:       { label: "Deaths",             unit: "deaths",       atMost: true,  decimals: 0, step: 1,    percent: false },
+  unspent_gold: { label: "Deaths with 1,300+ gold", unit: "deaths with 1,300+ gold", atMost: true, decimals: 0, step: 1, percent: false },
   cs_min:       { label: "CS/min",             unit: "CS/min",       atMost: false, decimals: 1, step: 0.1,  percent: false },
   vision_min:   { label: "Vision score/min",   unit: "vision/min",   atMost: false, decimals: 2, step: 0.05, percent: false },
   kp:           { label: "Kill participation", unit: "KP",           atMost: false, decimals: 0, step: 5,    percent: true },
@@ -3922,10 +3509,10 @@ const GOAL_METRICS: Record<GoalMetric, { label: string; unit: string; atMost: bo
 };
 
 /** Queues a goal is checked in (mirrors GOAL_QUEUES in lib.rs). */
-const GOAL_QUEUES = [420, 440, 400, 430, 490];
+export const GOAL_QUEUES = [420, 440, 400, 430, 490];
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 
-function formatGoalValue(metric: GoalMetric, v: number): string {
+export function formatGoalValue(metric: GoalMetric, v: number): string {
   const m = GOAL_METRICS[metric];
   return `${v.toFixed(m.decimals)}${m.percent ? "%" : ""}`;
 }
@@ -3942,16 +3529,15 @@ function goalText(goal: { metric: GoalMetric; target: number }): string {
  *  what they already do). KP and damage share are not in match history, so
  *  those come from past goal outcomes when there are enough, else the
  *  benchmark itself. */
-function suggestGoalTarget(metric: GoalMetric, history: MatchHistoryEntry[], tier: string | null, outcomes: GoalOutcome[]): { target: number; basis: string } {
+export function suggestGoalTarget(metric: GoalMetric, history: MatchHistoryEntry[], tier: Tier, outcomes: GoalOutcome[]): { target: number; basis: string } {
   const games = history
     .filter(m => GOAL_QUEUES.includes(m.queue_id) && m.duration_secs > 300 && m.gold_earned > 0)
     .sort((a, b) => b.timestamp - a.timestamp)
     .slice(0, 20);
   const { role, confidence } = inferMainRole(games);
   const useRole = role && confidence >= 0.5 ? role : null;
-  const tierKey = tier && ELO_BENCHMARKS[tier.toUpperCase()] ? tier : "GOLD";
-  const bench = useRole ? getRoleAdjustedBenchmark(tierKey, useRole) : ELO_BENCHMARKS[tierKey.toUpperCase()];
-  const benchLabel = `${tierKey.charAt(0).toUpperCase()}${tierKey.slice(1).toLowerCase()}${useRole ? ` ${roleName(useRole)}` : ""}`;
+  const bench = benchmark(tier, useRole ? normalizeRoleKey(useRole) : null);
+  const benchLabel = `${titleCase(tier)}${useRole ? ` ${roleName(useRole)}` : ""}`;
   const snap = (v: number, step: number) => Math.round(v / step) * step;
   const raise = (avg: number, ref: number) => Math.max(avg, Math.min(ref, avg * 1.1));
 
@@ -3974,6 +3560,12 @@ function suggestGoalTarget(metric: GoalMetric, history: MatchHistoryEntry[], tie
       const avg = games.reduce((s, m) => s + m.vision_score, 0) / mins;
       return { target: snap(raise(avg, bench.vision_min), 0.05), basis: `${avgOf} is ${avg.toFixed(2)}` };
     }
+    case "unspent_gold": {
+      const past = outcomes.filter(o => o.metric === metric).slice(-20);
+      if (past.length < 3) return { target: 0, basis: "you can always recall first" };
+      const avg = past.reduce((s, o) => s + o.value, 0) / past.length;
+      return { target: Math.max(0, Math.ceil(avg) - 1), basis: `your average over ${past.length} games is ${avg.toFixed(1)}` };
+    }
     case "kp":
     case "damage_share": {
       const ref = (metric === "kp" ? bench.kp : bench.dmg_share) * 100;
@@ -3986,8 +3578,10 @@ function suggestGoalTarget(metric: GoalMetric, history: MatchHistoryEntry[], tie
   }
 }
 
-function GoalEditor({ goal, outcomes, history, tier, onDone }: {
-  goal: GameGoal | null; outcomes: GoalOutcome[]; history: MatchHistoryEntry[]; tier: string | null; onDone?: () => void;
+export function GoalEditor({ goal, outcomes, history, tier, onDone, cancellable = true }: {
+  goal: GameGoal | null; outcomes: GoalOutcome[]; history: MatchHistoryEntry[]; tier: Tier; onDone?: () => void;
+  /** False while there is no goal to go back to. */
+  cancellable?: boolean;
 }) {
   const [metric, setMetric] = useState<GoalMetric>(goal?.metric ?? "deaths");
   const suggestion = suggestGoalTarget(metric, history, tier, outcomes);
@@ -4032,7 +3626,7 @@ function GoalEditor({ goal, outcomes, history, tier, onDone }: {
         <button type="button" className="q-btn q-btn-primary goal-btn" disabled={!valid} onClick={save}>
           {goal ? "Save goal" : "Set goal"}
         </button>
-        {onDone && <button type="button" className="q-btn q-btn-secondary goal-btn" onClick={onDone}>Cancel</button>}
+        {onDone && cancellable && <button type="button" className="q-btn q-btn-secondary goal-btn" onClick={onDone}>Cancel</button>}
       </div>
       {error && <div className="goal-error">{error}</div>}
     </div>
@@ -4069,11 +3663,10 @@ function GoalSparkline({ outcomes, goal }: { outcomes: GoalOutcome[]; goal: Game
   );
 }
 
-function GoalPanel({ goal, outcomes, history, ranked }: {
-  goal: GameGoal | null; outcomes: GoalOutcome[]; history: MatchHistoryEntry[]; ranked: RankedInfo | null;
+function GoalPanel({ goal, outcomes, history, tier }: {
+  goal: GameGoal | null; outcomes: GoalOutcome[]; history: MatchHistoryEntry[]; tier: Tier;
 }) {
   const [editing, setEditing] = useState(false);
-  const tier = ranked && ranked.tier !== "UNRANKED" ? ranked.tier : null;
 
   if (!goal || editing) {
     return (
@@ -4147,7 +3740,7 @@ function GoalResult({ outcome }: { outcome: GoalOutcome }) {
 // --- LP Chart ---
 
 // Convert tier + rank + LP to absolute LP value for charting
-function absoluteLp(tier: string, rank: string, lp: number): number {
+export function absoluteLp(tier: string, rank: string, lp: number): number {
   const tiers: Record<string, number> = {
     IRON: 0, BRONZE: 400, SILVER: 800, GOLD: 1200,
     PLATINUM: 1600, EMERALD: 2000, DIAMOND: 2400,
@@ -4298,8 +3891,8 @@ function MatchHistoryRow({ match: m, recording, onWatch }: {
 
   return (
     <div className="mh-row" role="button" tabIndex={0}
-      onClick={() => invoke("view_match_details", { gameId: m.game_id })}
-      onKeyDown={(e) => { if (e.key === "Enter") invoke("view_match_details", { gameId: m.game_id }); }}>
+      onClick={() => invoke("view_match_details", { gameId: m.game_id }).catch(() => {})}
+      onKeyDown={(e) => { if (e.key === "Enter") invoke("view_match_details", { gameId: m.game_id }).catch(() => {}); }}>
       {isPractice(m)
         ? <span className="mh-result practice" aria-label="Practice">P</span>
         : <span className={`mh-result ${m.win ? "win" : "loss"}`} aria-label={m.win ? "Win" : "Loss"}>{m.win ? "W" : "L"}</span>}
@@ -4321,11 +3914,11 @@ function MatchHistoryRow({ match: m, recording, onWatch }: {
   );
 }
 
-function isPractice(m: MatchHistoryEntry): boolean {
+export function isPractice(m: MatchHistoryEntry): boolean {
   return m.game_mode === "PRACTICETOOL";
 }
 
-function queueLabel(queueId: number, gameMode: string): string {
+export function queueLabel(queueId: number, gameMode: string): string {
   if (gameMode === "PRACTICETOOL") return "Practice Tool";
   // Common queue IDs
   if (queueId === 420) return "Ranked Solo";
@@ -4339,7 +3932,7 @@ function queueLabel(queueId: number, gameMode: string): string {
   return gameMode;
 }
 
-function timeAgo(timestamp: number): string {
+export function timeAgo(timestamp: number): string {
   const diff = Date.now() - timestamp;
   const mins = Math.floor(diff / 60000);
   if (mins < 60) return `${mins}m ago`;
@@ -4386,8 +3979,8 @@ function ObjectiveTimers({ events, gameTime }: { events: GameEvent[]; gameTime: 
   if (allyDragons >= 4) buffs.push({ label: "Dragon Soul", remaining: Infinity, team: "ally" });
   else if (enemyDragons >= 4) buffs.push({ label: "Dragon Soul", remaining: Infinity, team: "enemy" });
 
-  // Enemy buff countdowns track the enemy team: only with IN_GAME_ADVICE.
-  const shown = buffs.filter(b => IN_GAME_ADVICE || b.team === "ally" || b.remaining === Infinity);
+  // Not the enemy's buff countdowns: Riot does not allow tracking them.
+  const shown = buffs.filter(b => b.team === "ally" || b.remaining === Infinity);
   if (shown.length === 0) return null;
 
   return (
@@ -4933,60 +4526,6 @@ function ThreatsPanel({ enemies, pool }: { enemies: DraftPlayer[]; pool?: PoolIt
   );
 }
 
-// Riot's policy allows honouring players but not "assumptions that could lead
-// to negative preconceptions", so only positive labels are drawn: no loss
-// streaks, "tilted", first-time or smurf flags on other players.
-function getPlayerLabels(p: LiveGamePlayer): { text: string; cls: string }[] {
-  const labels: { text: string; cls: string }[] = [];
-  if (!IN_GAME_ADVICE) return labels;
-  if (p.smurf && p.smurf.games_played >= 10 && p.smurf.unique_champions <= 3) labels.push({ text: "OTP", cls: "label-otp" });
-  if (p.streak >= 3) labels.push({ text: `${p.streak}W Streak`, cls: "label-winstreak" });
-  if (p.ranked_losses > 0 && p.ranked_win_rate >= 0.58 && (p.ranked_wins + p.ranked_losses) >= 20) labels.push({ text: "HIGH WR", cls: "label-highwr" });
-  for (const b of p.badges ?? []) labels.push({ text: b, cls: "label-badge" });
-  return labels;
-}
-
-interface SpellCdProps {
-  gameTime: number;
-  spellTimers: Map<string, number>; // key: "name_spellId" -> game_time when used
-  onSpellClick?: (playerName: string, spellId: number) => void;
-}
-
-function SpellCdIcon({ spellId, playerName, gameTime, spellTimers, onSpellClick }: { spellId: number; playerName: string } & SpellCdProps) {
-  const key = `${playerName}_${spellId}`;
-  const usedAt = spellTimers.get(key);
-  const cd = SPELL_COOLDOWNS[spellId] || 300;
-  const remaining = usedAt != null ? Math.max(0, cd - (gameTime - usedAt)) : 0;
-  const onCd = remaining > 0;
-  const pct = onCd ? remaining / cd : 0;
-  const spellKey = SPELL_KEYS[spellId];
-  const spellName = SPELL_NAMES[spellId] || "Spell";
-
-  function handleClick(e: React.MouseEvent) {
-    e.stopPropagation();
-    if (onCd) {
-      // Click again to cancel timer
-      spellTimers.delete(key);
-    } else {
-      onSpellClick?.(playerName, spellId);
-    }
-  }
-
-  return (
-    <div className={`spell-cd-wrap ${onCd ? "spell-on-cd" : ""}`} onClick={handleClick} title={onCd ? `${spellName}: ${Math.ceil(remaining)}s` : `Click when ${spellName} is used`}>
-      {spellKey && <img src={spellIconUrl(spellId)} alt={spellName} className="spell-cd-img" />}
-      {onCd && (
-        <>
-          <svg className="spell-cd-ring" viewBox="0 0 24 24">
-            <circle cx="12" cy="12" r="10" fill="none" stroke="var(--accent-red)" strokeWidth="2" strokeDasharray={`${pct * 62.83} 62.83`} strokeLinecap="round" transform="rotate(-90 12 12)" opacity="0.8" />
-          </svg>
-          <span className="spell-cd-text">{Math.ceil(remaining)}</span>
-        </>
-      )}
-    </div>
-  );
-}
-
 function SpellStaticIcon({ spellId }: { spellId: number }) {
   const spellKey = SPELL_KEYS[spellId];
   const spellName = SPELL_NAMES[spellId] || "Spell";
@@ -4998,10 +4537,7 @@ function SpellStaticIcon({ spellId }: { spellId: number }) {
   );
 }
 
-// Distinct colors for inferred premade groups (party indicators), Blitz-style.
-const PREMADE_COLORS = ["#3fb950", "#d29922", "#a371f7", "#f778ba", "#58a6ff"];
-
-function LiveGamePlayerCard({ p, onViewPlayer, isEnemy, spellCd }: { p: LiveGamePlayer; onViewPlayer?: (puuid: string) => void; isEnemy?: boolean; spellCd?: SpellCdProps }) {
+function LiveGamePlayerCard({ p, onViewPlayer }: { p: LiveGamePlayer; onViewPlayer?: (puuid: string) => void }) {
   const totalGames = p.ranked_wins + p.ranked_losses;
   const champWr = p.champ_games > 0 ? (p.champ_wins / p.champ_games * 100) : 0;
   const live = p.live;
@@ -5013,15 +4549,6 @@ function LiveGamePlayerCard({ p, onViewPlayer, isEnemy, spellCd }: { p: LiveGame
       </div>
       <div className="lg-player-info">
         <span className="lg-player-name">
-          {IN_GAME_ADVICE && p.premade_group != null && (
-            <span
-              className="premade-badge"
-              style={{ background: PREMADE_COLORS[(p.premade_group - 1) % PREMADE_COLORS.length] }}
-              title={`Premade group ${p.premade_group} — likely queuing together (based on shared recent games)`}
-            >
-              {p.premade_group}
-            </span>
-          )}
           {p.summoner_name}
         </span>
         <span className="lg-player-sub">
@@ -5035,24 +4562,12 @@ function LiveGamePlayerCard({ p, onViewPlayer, isEnemy, spellCd }: { p: LiveGame
               {(p.ranked_win_rate * 100).toFixed(0)}%
             </span>
           )}
-          {getPlayerLabels(p).map((l, li) => (
-            <span key={li} className={`player-label ${l.cls}`}>{l.text}</span>
-          ))}
         </span>
       </div>
       {live && (live.spell1_id > 0 || live.spell2_id > 0) && (
         <div className="lg-spells">
-          {isEnemy && spellCd ? (
-            <>
-              <SpellCdIcon spellId={live.spell1_id} playerName={p.summoner_name} {...spellCd} />
-              <SpellCdIcon spellId={live.spell2_id} playerName={p.summoner_name} {...spellCd} />
-            </>
-          ) : (
-            <>
-              <SpellStaticIcon spellId={live.spell1_id} />
-              <SpellStaticIcon spellId={live.spell2_id} />
-            </>
-          )}
+          <SpellStaticIcon spellId={live.spell1_id} />
+          <SpellStaticIcon spellId={live.spell2_id} />
         </div>
       )}
       {live ? (
@@ -5142,38 +4657,6 @@ function LaneMatchups({ allies, enemies }: { allies: LiveGamePlayer[]; enemies: 
   );
 }
 
-// Alert dispatch with cooldown-based dedup and optional TTS audio cue.
-// Same `key` won't re-fire visually or audibly within `cooldownMs` (default 30s).
-interface AlertOptions {
-  type?: "info" | "warning";
-  cooldownMs?: number;
-  speak?: string; // text to read aloud (defaults to `text`)
-  noSpeak?: boolean; // visual only
-}
-function useAlertManager(
-  setAlerts: React.Dispatch<React.SetStateAction<{ id: string; text: string; type: "info" | "warning"; time: number }[]>>,
-) {
-  const cooldowns = useRef<Map<string, number>>(new Map());
-  return useMemo(() => ({
-    push(key: string, text: string, gameTime: number, opts: AlertOptions = {}) {
-      const cdMs = opts.cooldownMs ?? 30_000;
-      const now = Date.now();
-      const last = cooldowns.current.get(key) ?? 0;
-      if (now - last < cdMs) return;
-      cooldowns.current.set(key, now);
-      setAlerts(prev => [{
-        id: `${key}_${gameTime}`,
-        text,
-        type: opts.type ?? "info",
-        time: gameTime,
-      }, ...prev].slice(0, 5));
-      if (!opts.noSpeak) {
-        invoke("speak", { text: opts.speak ?? text, kind: "item" }).catch(() => {});
-      }
-    },
-  }), [setAlerts]);
-}
-
 function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; onViewPlayer?: (puuid: string) => void; recording?: boolean }) {
   const ld = game.live_data;
   useEffect(() => { loadItemData(); }, []); // again, if it failed at startup
@@ -5183,80 +4666,13 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
   const goldDiff = allyGold - enemyGold;
   const recentEvents = ld?.events.slice(-5).reverse() ?? [];
 
-  // Spell cooldown tracking (persists across re-renders)
-  const spellTimers = useRef<Map<string, number>>(new Map()).current;
-  const gameTime = ld?.game_time ?? 0;
-
-  function handleSpellClick(playerName: string, spellId: number) {
-    spellTimers.set(`${playerName}_${spellId}`, gameTime);
-  }
-
-  const spellCd: SpellCdProps = { gameTime, spellTimers, onSpellClick: handleSpellClick };
-
-  // Power spike alerts
-  const prevEnemyItems = useRef<Map<string, Set<number>>>(new Map());
-  const [alerts, setAlerts] = useState<{ id: string; text: string; type: "info" | "warning"; time: number }[]>([]);
-  const alertManager = useAlertManager(setAlerts);
-
   // You, never just the first ally: the build panel would follow their items.
   const localPlayer = findMe(game, null);
   const localLive = localPlayer?.live;
   const build = game.recommended_build;
 
   // Build the full recommended sequence for local player
-  const buildSlots = localLive ? computeBuildSequence(build, localLive.items, localLive.current_gold) : [];
-  const nextSlot = buildSlots.find(s => s.state === "next");
-
-  // Threat-response suggestion (situational defensive item)
-  const threatSuggestion = (IN_GAME_ADVICE && localLive && localPlayer && ld)
-    ? suggestThreatResponse(game.enemies, localLive.items, localPlayer.position || "", localPlayer.champion_id, ld.game_time)
-    : null;
-
-  // Penetration advice from the enemy's actual resistances
-  const penAdvice = (IN_GAME_ADVICE && localLive && localPlayer && ld)
-    ? suggestPenetration(localPlayer.champion_id, localLive.items, game.enemies, ld.game_time)
-    : null;
-
-  // Anti-shield: orthogonal to the threat response, so it gets its own slot
-  const shieldAdvice = (IN_GAME_ADVICE && localLive && localPlayer && ld)
-    ? suggestAntiShield(game.enemies, localLive.items, localPlayer.position || "", ld.game_time)
-    : null;
-
-  // Detect enemy item completions (a power-spike alert: off, see IN_GAME_ADVICE)
-  useEffect(() => {
-    if (!ld) return;
-    if (!IN_GAME_ADVICE) {
-      setAlerts(prev => prev.filter(a => gameTime - a.time < 15));
-      return;
-    }
-    for (const enemy of game.enemies) {
-      if (!enemy.live) continue;
-      const key = enemy.summoner_name;
-      const prev = prevEnemyItems.current.get(key) || new Set();
-      const current = new Set(enemy.live.items);
-      for (const id of current) {
-        if (!prev.has(id)) {
-          const item = getItemData(id);
-          if (item && item.gold >= 2500) {
-            const champName = championCache?.[enemy.champion_id.toString()]?.name || enemy.summoner_name;
-            alertManager.push(
-              `item_${key}_${id}`,
-              `${champName} completed ${item.name}`,
-              gameTime,
-              {
-                type: "warning",
-                cooldownMs: 60_000,
-                speak: `${champName} completed ${item.name}`,
-              },
-            );
-          }
-        }
-      }
-      prevEnemyItems.current.set(key, current);
-    }
-    // Auto-dismiss alerts older than 15 seconds
-    setAlerts(prev => prev.filter(a => gameTime - a.time < 15));
-  }, [gameTime, game.enemies, ld, alertManager]);
+  const buildSlots = localLive ? computeBuildSequence(build, localLive.items) : [];
 
   return (
     <div className="lg-layout">
@@ -5310,24 +4726,10 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
       {buildSlots.length > 0 && (
         <BuildSequencePanel
           slots={buildSlots}
-          nextSlot={nextSlot}
           currentGold={localLive?.current_gold ?? 0}
-          threat={threatSuggestion}
-          antiShield={shieldAdvice}
-          penetration={penAdvice}
           alternatives={game.recommended_alternatives?.core_items ?? []}
           currentCoreIds={build?.core_items ?? []}
         />
-      )}
-
-      {alerts.length > 0 && (
-        <div className="lg-alerts">
-          {alerts.map(a => (
-            <div key={a.id} className={`lg-alert lg-alert-${a.type}`}>
-              {a.text}
-            </div>
-          ))}
-        </div>
       )}
 
       <div className="lg-teams">
@@ -5343,7 +4745,7 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
           <h4 className="cs-team-label cs-team-enemy">Enemy team</h4>
           <div className="lg-players">
             {sortByPosition(game.enemies).map((p, i) => (
-              <LiveGamePlayerCard key={i} p={p} onViewPlayer={onViewPlayer} isEnemy spellCd={IN_GAME_ADVICE ? spellCd : undefined} />
+              <LiveGamePlayerCard key={i} p={p} onViewPlayer={onViewPlayer} />
             ))}
           </div>
         </div>
@@ -5469,45 +4871,14 @@ const POS_ORDER: Record<string, number> = {
   TOP: 0, JUNGLE: 1, MIDDLE: 2, MID: 2, BOTTOM: 3, ADC: 3, UTILITY: 4, SUPPORT: 4,
 };
 
-// --- Elo Benchmarks (per tier, averaged across roles) ---
-// Source: community analytics averages for ranked solo queue
-const ELO_BENCHMARKS: Record<string, { cs_min: number; vision_min: number; kda: number; dmg_share: number; kp: number; gold_min: number }> = {
-  IRON:         { cs_min: 4.0, vision_min: 0.30, kda: 1.6, dmg_share: 0.20, kp: 0.45, gold_min: 280 },
-  BRONZE:       { cs_min: 4.5, vision_min: 0.35, kda: 1.9, dmg_share: 0.20, kp: 0.48, gold_min: 300 },
-  SILVER:       { cs_min: 5.0, vision_min: 0.40, kda: 2.2, dmg_share: 0.20, kp: 0.50, gold_min: 320 },
-  GOLD:         { cs_min: 5.5, vision_min: 0.48, kda: 2.5, dmg_share: 0.20, kp: 0.52, gold_min: 340 },
-  PLATINUM:     { cs_min: 6.0, vision_min: 0.55, kda: 2.7, dmg_share: 0.20, kp: 0.54, gold_min: 360 },
-  EMERALD:      { cs_min: 6.5, vision_min: 0.60, kda: 2.9, dmg_share: 0.20, kp: 0.55, gold_min: 375 },
-  DIAMOND:      { cs_min: 7.0, vision_min: 0.68, kda: 3.1, dmg_share: 0.20, kp: 0.57, gold_min: 390 },
-  MASTER:       { cs_min: 7.5, vision_min: 0.75, kda: 3.3, dmg_share: 0.20, kp: 0.58, gold_min: 410 },
-  GRANDMASTER:  { cs_min: 7.8, vision_min: 0.80, kda: 3.5, dmg_share: 0.20, kp: 0.60, gold_min: 425 },
-  CHALLENGER:   { cs_min: 8.0, vision_min: 0.85, kda: 3.7, dmg_share: 0.20, kp: 0.62, gold_min: 440 },
-};
-
-// Role multipliers and normalizeRoleKey live in postgameScore.ts.
-function getRoleAdjustedBenchmark(tier: string, position: string) {
-  const base = ELO_BENCHMARKS[tier.toUpperCase()] || ELO_BENCHMARKS.GOLD;
-  const role = normalizeRoleKey(position);
-  if (!role) return base;
-  const mult = ROLE_MULTIPLIERS[role];
-  return {
-    cs_min:     base.cs_min * mult.cs_min,
-    vision_min: base.vision_min * mult.vision_min,
-    kda:        base.kda * mult.kda,
-    dmg_share:  base.dmg_share * mult.dmg_share,
-    kp:         base.kp * mult.kp,
-    gold_min:   base.gold_min * mult.gold_min,
-  };
-}
-
 // --- Unified performance panel: vs-elo comparison + phase trend in one ---
 function PerformancePanel({ player, duration, tier, phases }: {
   player: PostGamePlayer;
   duration: number;
-  tier: string;
+  tier: Tier;
   phases: PhaseStats[];
 }) {
-  const bench = getRoleAdjustedBenchmark(tier, player.position || "");
+  const bench = benchmark(tier, normalizeRoleKey(player.position || ""));
   const roleLabel = (player.position || "").toUpperCase() || "ALL ROLES";
   const mins = Math.max(duration / 60, 1);
 
@@ -5568,7 +4939,7 @@ function PerformancePanel({ player, duration, tier, phases }: {
     <div className="perf-panel">
       <h4 className="perf-title">
         Performance · <span className="perf-title-tier">{tier} {roleLabel}</span>
-        <span className="perf-title-hint">vs role average</span>
+        <span className="perf-title-hint">compared with the average</span>
       </h4>
       <div className="perf-grid">
         {tiles.map((t, i) => {
@@ -6290,17 +5661,20 @@ function HighlightsCard({ stats, ranking, opponent }: { stats: PostGameStats; ra
   );
 }
 
-function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recordingError, goalOutcome }: {
+function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, onReview, recordingError, goalOutcome, compareTier, ownTier }: {
   stats: PostGameStats; showBack?: boolean; onViewPlayer?: (puuid: string) => void;
   recording?: Recording; onWatch?: (rec: Recording, at?: number) => void;
-  recordingError?: string | null; goalOutcome?: GoalOutcome;
+  onReview?: (title: string, items: ReviewItem[]) => void;
+  recordingError?: string | null; goalOutcome?: GoalOutcome; compareTier: Tier;
+  /** For the ranking, whatever rank the player compares with. */
+  ownTier: Tier;
 }) {
   const [metric, setMetric] = useState<PgMetric>("damage");
   const sorted = [...stats.teams].sort((a, b) => (b.is_winner ? 1 : 0) - (a.is_winner ? 1 : 0));
   const metricMax = Math.max(...stats.teams.flatMap(t => t.players.map(PG_METRIC[metric].get)), 1);
   const localTeam = stats.teams.find(t => t.players.some(p => p.is_local));
   const local = localTeam?.players.find(p => p.is_local);
-  const ranking = useMemo(() => rankPostGame(stats), [stats]);
+  const ranking = useMemo(() => rankPostGame(stats, ownTier), [stats, ownTier]);
   const scores = useMemo(() => postGameScores(stats, ranking), [stats, ranking]);
   const opponent = local ? postGameOpponent(stats, local) : null;
   const mins = Math.max(1, stats.game_duration_secs / 60);
@@ -6318,7 +5692,7 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
       ) : (
         <div className="postgame-title-row"><h2 className="pg-outcome">Match summary</h2></div>
       )}
-      {recording && onWatch && <RecordingCard rec={recording} onWatch={onWatch} compact />}
+      {recording && onWatch && <RecordingCard rec={recording} onWatch={onWatch} onReview={onReview} />}
       {!recording && recordingError && <RecordingNotice error={recordingError} />}
 
       {scores && <PerformanceOverview scores={scores} />}
@@ -6380,11 +5754,9 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
       <DamageProfilePanel stats={stats} />
 
       {/* Unified performance panel (vs role-elo benchmark + phase trends) */}
-      {stats.game_duration_secs > 0 && local && local.rank && (() => {
-        const tier = local.rank.split(" ")[0];
-        if (!tier || !ELO_BENCHMARKS[tier.toUpperCase()]) return null;
-        return <PerformancePanel player={local} duration={stats.game_duration_secs} tier={tier} phases={local.phase_stats} />;
-      })()}
+      {stats.game_duration_secs > 0 && local && normalizeRoleKey(local.position || "") && (
+        <PerformancePanel player={local} duration={stats.game_duration_secs} tier={compareTier} phases={local.phase_stats} />
+      )}
 
       {stats.gold_timeline.length > 0 && (
         <GoldDiffTimeline timeline={stats.gold_timeline} deaths={stats.death_events} duration={stats.game_duration_secs}
@@ -6438,11 +5810,11 @@ function MistakesPanel({ mistakes, onOpen }: { mistakes: Mistake[]; onOpen?: (ga
 // --- Post-game ranking 1-10 (fork) ---
 // The ranking, overall score, category scores and MVP badge all come from one
 // model in postgameScore.ts.
-function rankPostGame(stats: PostGameStats): Map<PostGamePlayer, PlayerScore> {
-  return scorePostGame(stats.teams, stats.game_duration_secs);
+export function rankPostGame(stats: PostGameStats, tier: Tier): Map<PostGamePlayer, PlayerScore> {
+  return scorePostGame(stats.teams, stats.game_duration_secs, tier);
 }
 
-function ordinal(n: number): string {
+export function ordinal(n: number): string {
   const v = n % 100;
   if (v >= 11 && v <= 13) return `${n}th`;
   return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
@@ -6826,8 +6198,6 @@ function BuildCard({ build, alternatives, matchup, championId, runesLoaded }: {
 
 // --- Overlay Window ---
 
-const CONTROL_WARD_ID = 2055;
-
 function OverlayApp() {
   const [state, setState] = useState<AppState | null>(null);
 
@@ -6858,17 +6228,12 @@ function OverlayApp() {
 
   // What the voice cues have already said, in game time. This window lives as
   // long as the app, so it must start over with each game: otherwise the first
-  // dragon was only announced in the first game of a session, and recall and
-  // ward cues stayed silent until a game outlasted the previous one.
-  const recallTtsCd = useRef<number>(-100);
-  const visionTtsCd = useRef<number>(-100);
+  // dragon was only announced in the first game of a session.
   const objSpoken = useRef<Set<number>>(new Set()).current;
   const lastGameTime = useRef(0);
   useEffect(() => {
     const t = state?.live_game?.live_data?.game_time;
     if (state && !state.live_game || (t != null && t < lastGameTime.current - 30)) {
-      recallTtsCd.current = -100;
-      visionTtsCd.current = -100;
       objSpoken.clear();
       deathTrack.current.clear();
       lastGameTime.current = 0;
@@ -6916,55 +6281,6 @@ function OverlayApp() {
     setDeadEnemies(dead);
   }, [state]);
 
-  // Recall TTS — fire once per session when an item becomes affordable.
-  useEffect(() => {
-    const game = state?.live_game;
-    const ld = game?.live_data;
-    if (!IN_GAME_ADVICE || !game || !ld) return;
-    const me = findMe(game, state?.summoner_name);
-    if (!me?.live || !game.recommended_build) return;
-    const targets = pendingBuildItems(game.recommended_build, me.live.items);
-    for (const id of targets) {
-      const item = getItemData(id);
-      if (item && item.gold > 0 && item.gold < 4500) {
-        const need = item.gold - me.live.current_gold;
-        if (need <= 0) {
-          const gameTime = ld.game_time;
-          if (gameTime - recallTtsCd.current >= 90) {
-            recallTtsCd.current = gameTime;
-            invoke("speak", { text: `Recall ready, ${item.name}`, kind: "recall" }).catch(() => {});
-          }
-        }
-        break;
-      }
-    }
-  }, [state]);
-
-  // Vision target TTS — periodic reminder when far below benchmark, and only
-  // with a Control Ward in the inventory. The game does not report trinket
-  // charges, so without one it told players to place wards they did not have.
-  useEffect(() => {
-    const game = state?.live_game;
-    const ld = game?.live_data;
-    if (!IN_GAME_ADVICE || !game || !ld || isAramQueue(game.queue_name)) return;
-    const gameTime = ld.game_time;
-    if (gameTime < 6 * 60) return;
-    const me = findMe(game, state?.summoner_name);
-    if (!me?.live || me.live.is_dead || !me.live.items.includes(CONTROL_WARD_ID)) return;
-    const minutes = gameTime / 60;
-    const posLower = (me.position || "").toLowerCase();
-    const benchmark = (posLower.startsWith("uti") || posLower.startsWith("sup")) ? 1.5
-      : posLower.startsWith("jun") ? 0.9
-      : 0.6;
-    const targetVision = minutes * benchmark;
-    if (targetVision < 5) return;
-    const ratio = me.live.ward_score / targetVision;
-    if (ratio < 0.5 && gameTime - visionTtsCd.current > 180) {
-      visionTtsCd.current = gameTime;
-      invoke("speak", { text: "Place your control ward", kind: "ward" }).catch(() => {});
-    }
-  }, [state]);
-
   // Objective spawn TTS — fire once per cycle when ETA crosses 30s.
   // Keyed by spawnTime so each individual respawn instance triggers exactly once.
   useEffect(() => {
@@ -6975,7 +6291,7 @@ function OverlayApp() {
     for (const s of spawns) {
       if (s.eta > 0 && s.eta <= 30 && !objSpoken.has(s.spawnTime)) {
         objSpoken.add(s.spawnTime);
-        invoke("speak", { text: `${s.label} spawning in 30 seconds`, kind: "objective" }).catch(() => {});
+        invoke("speak", { text: `${s.label} spawning in 30 seconds` }).catch(() => {});
       }
     }
   }, [state]);
@@ -7017,7 +6333,7 @@ function OverlayApp() {
   }, [inGame]);
 
   if (!state || !state.live_game) return <div className="overlay" ref={ovRootRef} style={ovStyle}><span style={{ color: "var(--text-muted)", fontSize: 11 }}>Waiting for game data...</span></div>;
-  if (!full) return <LiveStats game={state.live_game} rootRef={ovRootRef} style={ovStyle} />;
+  if (!full) return <LiveStats game={state.live_game} show={state.mini_stats} goal={state.game_goal} rootRef={ovRootRef} style={ovStyle} />;
   const game = state.live_game;
   const ld = game.live_data;
   const allyKills = game.allies.reduce((s, p) => s + (p.live?.kills ?? 0), 0);
@@ -7067,91 +6383,16 @@ function OverlayApp() {
     myEnemy = matched ? matched.enemy : (game.enemies[0] ?? null);
   }
 
-  const myPlan = IN_GAME_ADVICE && me && myEnemy && me.champion_id > 0 && myEnemy.champion_id > 0 && !isAramQueue(game.queue_name)
-    ? buildLevelPlan(me.champion_id, myEnemy.champion_id, me.position)
-    : null;
-  const currentLevel = Math.max(1, me?.live?.level ?? 1);
-  const currentEntry = myPlan
-    ? myPlan[Math.max(0, Math.min(17, currentLevel - 1))]
-    : null;
-  const nextSpike = myPlan
-    ? myPlan.slice(currentLevel).find(e => (e.isSpike || e.isEnemySpike) && e.level - currentLevel <= 4)
-    : null;
-
-  // --- Recall optimizer (computed values, no hooks) ---
-  const recall: { item: string; gold: number; affordable: boolean } | null = (() => {
-    if (!IN_GAME_ADVICE || !me?.live || !game.recommended_build) return null;
-    const targets = pendingBuildItems(game.recommended_build, me.live.items);
-    for (const id of targets) {
-      const item = getItemData(id);
-      if (item && item.gold > 0 && item.gold < 4500) {
-        const need = item.gold - me.live.current_gold;
-        return { item: item.name, gold: Math.ceil(need), affordable: need <= 0 };
-      }
-    }
-    return null;
-  })();
-
   // --- Build sequence strip (overlay) ---
-  const ovBuildSlots = me?.live ? computeBuildSequence(game.recommended_build, me.live.items, me.live.current_gold) : [];
-
-  // --- Threat-response suggestion (overlay) ---
-  const ovThreat = (IN_GAME_ADVICE && me?.live && ld)
-    ? suggestThreatResponse(game.enemies, me.live.items, me.position || "", me.champion_id, ld.game_time)
-    : null;
-
-  // --- Penetration advice (overlay) ---
-  // The overlay is where this decision actually gets made — you hold TAB with
-  // the shop open mid-game — so the gain goes in the badge rather than a
-  // tooltip: the overlay is click-through, so nothing here can be hovered.
-  const ovPen = (IN_GAME_ADVICE && me?.live && ld)
-    ? suggestPenetration(me.champion_id, me.live.items, game.enemies, ld.game_time)
-    : null;
-
-  const ovShield = (IN_GAME_ADVICE && me?.live && ld)
-    ? suggestAntiShield(game.enemies, me.live.items, me.position || "", ld.game_time)
-    : null;
+  const ovBuildSlots = me?.live ? computeBuildSequence(game.recommended_build, me.live.items) : [];
 
   // --- Upcoming objective spawns ---
   const ovSpawns = ld ? computeObjectiveSpawns(ld.events, ld.game_time) : [];
   // Show only the next 2 (current LIVE, next imminent) and only when relevant (≤90s or just spawned)
   const ovSpawnsVisible = ovSpawns.filter(s => s.eta <= 90).slice(0, 2);
 
-  // Recall TTS effect was moved above the early return (see top of OverlayApp).
-
-  // --- Wave state advisor ---
-  const waveAdvice: { text: string; tone: "good" | "bad" | "neutral" } | null = (() => {
-    if (!IN_GAME_ADVICE || !ld || isAramQueue(game.queue_name)) return null;
-    const gameTime = ld.game_time;
-    if (gameTime < 120 || gameTime > 14 * 60) return null; // lane phase only
-    if (!me?.live || !myEnemy?.live) return null;
-    const csDiff = me.live.cs - myEnemy.live.cs;
-    if (csDiff >= 18) return { text: "Push prio · roam", tone: "good" };
-    if (csDiff >= 8) return { text: "Push wave", tone: "good" };
-    if (csDiff <= -18) return { text: "Freeze near tower", tone: "bad" };
-    if (csDiff <= -8) return { text: "Last-hit safe", tone: "bad" };
-    return { text: "Hold wave", tone: "neutral" };
-  })();
-
-  // --- Vision target advisor ---
-  const visionAdvice: { current: number; target: number; lagging: boolean } | null = (() => {
-    if (!IN_GAME_ADVICE || !ld || !me?.live || isAramQueue(game.queue_name)) return null;
-    const gameTime = ld.game_time;
-    if (gameTime < 5 * 60) return null;
-    const minutes = gameTime / 60;
-    const posLower = (me.position || "").toLowerCase();
-    // Gold elo benchmarks (vision/min): SUP 1.5, JNG 0.9, others 0.6
-    const benchmark = (posLower.startsWith("uti") || posLower.startsWith("sup")) ? 1.5
-      : posLower.startsWith("jun") ? 0.9
-      : 0.6;
-    const target = Math.round(minutes * benchmark);
-    const current = Math.round(me.live.ward_score);
-    return { current, target, lagging: current < target * 0.7 && target >= 5 };
-  })();
-
   // --- Skill order (overlay) ---
-  // Static: OP.GG's level-by-level order with the current level marked. It is
-  // only shown while TAB is held; nothing pops up on level-up.
+  // OP.GG's order, as before the game: your level is not marked in it.
   const ovSkillBuild = game.recommended_build ?? state.build;
   const ovSkillLevels = (ovSkillBuild?.skill_levels ?? [])
     .map(k => k.trim().toUpperCase())
@@ -7167,25 +6408,9 @@ function OverlayApp() {
     : "";
 
   // --- Goal progress (overlay): your own stat now against your goal ---
-  const goalChip: { text: string; met: boolean } | null = (() => {
-    const goal = state.game_goal;
-    if (!goal || !ld || !me?.live || isAramQueue(game.queue_name)) return null;
-    const minutes = ld.game_time / 60;
-    const spec = GOAL_METRICS[goal.metric];
-    let value: number;
-    switch (goal.metric) {
-      case "deaths": value = me.live.deaths; break;
-      case "cs_min": if (minutes < 3) return null; value = me.live.cs / minutes; break;
-      case "vision_min": if (minutes < 5) return null; value = me.live.ward_score / minutes; break;
-      case "kp":
-        if (allyKills < 3) return null;
-        value = (me.live.kills + me.live.assists) / allyKills * 100; break;
-      default: return null; // damage share is not in the live data
-    }
-    const rounded = Number(value.toFixed(spec.decimals));
-    const met = spec.atMost ? rounded <= goal.target : rounded >= goal.target;
-    return { text: `Goal · ${formatGoalValue(goal.metric, rounded)} / ${goalText(goal)}`, met };
-  })();
+  const goalNow = me ? liveGoal(game, me, state.game_goal) : null;
+  const goalChip = goalNow && state.game_goal
+    ? { text: `Goal · ${goalNow.value} / ${goalText(state.game_goal)}`, met: goalNow.met } : null;
 
   return (
     <div className="overlay" ref={ovRootRef} style={ovStyle}>
@@ -7246,24 +6471,11 @@ function OverlayApp() {
 
       {/* Tactical line + objectives. The overlay is click-through, so
           everything has to read without hovering: no titles. */}
-      {(recall || waveAdvice || goalChip || (visionAdvice && visionAdvice.lagging) || ovSpawnsVisible.length > 0) && (
+      {(goalChip || ovSpawnsVisible.length > 0) && (
       <div className="ov-card ov-tac-card">
-      {(recall || waveAdvice || goalChip || (visionAdvice && visionAdvice.lagging)) && (
+      {goalChip && (
         <div className="ov-tactical">
-          {goalChip && (
-            <span className={`ov-tac-chip ${goalChip.met ? "ov-tac-good" : "ov-tac-bad"}`}>{goalChip.text}</span>
-          )}
-          {recall && (
-            <span className={`ov-tac-chip ov-tac-recall ${recall.affordable ? "ov-tac-ready" : ""}`}>
-              {recall.affordable ? `B · ${recall.item} ready` : `${recall.gold}g to ${recall.item}`}
-            </span>
-          )}
-          {waveAdvice && (
-            <span className={`ov-tac-chip ov-tac-${waveAdvice.tone}`}>{waveAdvice.text}</span>
-          )}
-          {visionAdvice && visionAdvice.lagging && (
-            <span className="ov-tac-chip ov-tac-vision">Ward · {visionAdvice.current}/{visionAdvice.target}</span>
-          )}
+          <span className={`ov-tac-chip ${goalChip.met ? "ov-tac-good" : "ov-tac-bad"}`}>{goalChip.text}</span>
         </div>
       )}
 
@@ -7294,45 +6506,20 @@ function OverlayApp() {
       {ovBuildSlots.length > 0 && (
         <div className="ov-card ov-build">
           {ovBuildSlots.map((slot, i) => (
-            <div key={slot.id + "_" + i} className={`ov-build-slot ov-build-${slot.state}`}>
+            <div key={slot.id + "_" + i} className={`ov-build-slot ${slot.owned ? "ov-build-owned" : ""}`}>
               <span className="ov-build-icon-wrap">
                 <img src={itemIconUrl(slot.id)} alt="" className="ov-build-icon" />
-                {slot.state === "next" && (
-                  <span className="ov-build-ring" style={{ background: `conic-gradient(var(--accent-gold) ${(slot.progressPct ?? 0) * 3.6}deg, transparent 0deg)` }} />
-                )}
               </span>
               <span className="ov-build-tag">
-                {slot.state === "owned" ? "Done"
-                  : slot.state === "next" ? (slot.goldNeeded ? `${slot.goldNeeded}g` : "Buy")
-                  : ""}
+                {slot.owned ? "Done" : ""}
               </span>
             </div>
           ))}
-          {(ovThreat || ovShield || ovPen) && <span className="ov-build-sep" />}
-          {ovThreat && (
-            <div className={`ov-build-threat ov-threat-${ovThreat.kind}`}>
-              <img src={itemIconUrl(ovThreat.itemId)} alt="" className="ov-build-icon" />
-              <span className="ov-build-tag">{THREAT_SHORT[ovThreat.kind]}</span>
-            </div>
-          )}
-          {ovShield && (
-            <div className="ov-build-threat ov-threat-anti-shield">
-              <img src={itemIconUrl(ovShield.itemId)} alt="" className="ov-build-icon" />
-              <span className="ov-build-tag">{THREAT_SHORT["anti-shield"]}</span>
-            </div>
-          )}
-          {ovPen && (
-            <div className="ov-build-threat ov-build-pen">
-              <img src={itemIconUrl(ovPen.itemId)} alt="" className="ov-build-icon" />
-              <span className="ov-build-tag">+{ovPen.gainPercent}%</span>
-            </div>
-          )}
         </div>
       )}
 
-      {/* Skill order — only when there is no level plan (which carries the
-          skill per level itself): the whole order, as before the game */}
-      {!(myPlan && currentEntry) && ovSkillLevels.length > 0 && (
+      {/* Skill order */}
+      {ovSkillLevels.length > 0 && (
         <div className="ov-card ov-skills">
           <div className="ov-plan-header">
             <span className="ov-plan-header-title">Skills</span>
@@ -7342,7 +6529,7 @@ function OverlayApp() {
             {ovSkillLevels.map((k, i) => {
               const lvl = i + 1;
               return (
-                <span key={lvl} className={`ov-skill ov-skill-${k.toLowerCase()} ${IN_GAME_ADVICE && lvl === currentLevel ? "is-now" : ""}`}>
+                <span key={lvl} className={`ov-skill ov-skill-${k.toLowerCase()}`}>
                   <span className="ov-skill-lvl">{lvl}</span>
                   <span className="ov-skill-key">{k}</span>
                 </span>
@@ -7350,11 +6537,6 @@ function OverlayApp() {
             })}
           </div>
         </div>
-      )}
-
-      {/* Matchup tips: the first two (pre-game knowledge, not game state) */}
-      {IN_GAME_ADVICE && me && myEnemy && me.champion_id > 0 && myEnemy.champion_id > 0 && !isAramQueue(game.queue_name) && (
-        <OverlayMatchupTips yourId={me.champion_id} enemyId={myEnemy.champion_id} />
       )}
 
       {/* Your own matchup note */}
@@ -7368,77 +6550,64 @@ function OverlayApp() {
         </div>
       )}
 
-      {/* Compact level plan — current + next 4 levels */}
-      {myPlan && currentEntry && (
-        <div className="ov-card ov-plan">
-          <div className="ov-plan-header">
-            <span className="ov-plan-header-title">
-              Level plan
-              {ovSkillPriority.length >= 2 && <span className="ov-plan-prio">{ovSkillPriority.join(" > ")}</span>}
-            </span>
-            {nextSpike && (
-              <span className={`ov-plan-next ${nextSpike.isSpike ? "ov-plan-next-you" : "ov-plan-next-enemy"}`}>
-                {nextSpike.isSpike ? "Your" : "Enemy"} spike at {nextSpike.level}
-              </span>
-            )}
-          </div>
-          {myPlan.slice(currentLevel - 1, currentLevel - 1 + 5).map((entry) => {
-            const isNow = entry.level === currentLevel;
-            return (
-              <div
-                key={entry.level}
-                className={`ov-plan-row ov-plan-cat-${entry.category} ${isNow ? "ov-plan-row-now" : ""} ${entry.isSpike ? "ov-plan-row-spike" : ""} ${entry.isEnemySpike ? "ov-plan-row-espike" : ""}`}
-              >
-                <span className="ov-plan-lvl">{entry.level}</span>
-                {ovSkillLevels[entry.level - 1] && (
-                  <span className={`ov-plan-skill ov-skill-${ovSkillLevels[entry.level - 1].toLowerCase()}`}>{ovSkillLevels[entry.level - 1]}</span>
-                )}
-                <span className="ov-plan-action">{entry.action}</span>
-                {(entry.isSpike || entry.isEnemySpike) && <span className="ov-plan-bolt" aria-hidden="true" />}
-                <span className={`ov-plan-adv ${entry.advantage >= 0.5 ? "is-up" : entry.advantage <= -0.5 ? "is-down" : ""}`}>
-                  {entry.advantage > 0 ? "+" : entry.advantage < 0 ? "−" : "±"}{Math.abs(entry.advantage).toFixed(1)}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
       {/* Objective timers */}
       {ld && <ObjectiveTimers events={ld.events} gameTime={ld.game_time} />}
     </div>
   );
 }
 
-/** What stays on screen between two looks at TAB: your own CS and gold per
- *  minute, nothing about anyone else. */
-function LiveStats({ game, rootRef, style }: { game: LiveGameState; rootRef: React.RefObject<HTMLDivElement | null>; style: React.CSSProperties }) {
-  const live = findMe(game, null)?.live;
-  const minutes = Math.max(1, (game.live_data?.game_time ?? 0) / 60);
-  return (
-    <div className="overlay ov-mini-root" ref={rootRef} style={style}>
-      {live && (
-        <div className="ov-card ov-mini">
-          <span><b>{(live.cs / minutes).toFixed(1)}</b> CS/min</span>
-          <span><b>{Math.round((game.gold_earned ?? 0) / minutes)}</b> gold/min</span>
-        </div>
-      )}
-    </div>
-  );
+/** How the goal stands right now, or null when it is too early or the live
+ *  data does not carry it. */
+function liveGoal(game: LiveGameState, me: LiveGamePlayer, goal: GameGoal | null): { value: string; met: boolean } | null {
+  const ld = game.live_data;
+  if (!goal || !ld || !me.live || isAramQueue(game.queue_name)) return null;
+  const minutes = ld.game_time / 60;
+  const spec = GOAL_METRICS[goal.metric];
+  let value: number;
+  switch (goal.metric) {
+    case "deaths": value = me.live.deaths; break;
+    case "cs_min": if (minutes < 3) return null; value = me.live.cs / minutes; break;
+    case "vision_min": if (minutes < 5) return null; value = me.live.ward_score / minutes; break;
+    case "kp": {
+      const kills = game.allies.reduce((s, p) => s + (p.live?.kills ?? 0), 0);
+      if (kills < 3) return null;
+      value = (me.live.kills + me.live.assists) / kills * 100; break;
+    }
+    default: return null;
+  }
+  const rounded = Number(value.toFixed(spec.decimals));
+  return { value: formatGoalValue(goal.metric, rounded), met: spec.atMost ? rounded <= goal.target : rounded >= goal.target };
 }
 
-/** The first two matchup tips on the TAB overlay. Its own component so the
- *  tips hook runs only once the lane opponent is known. */
-function OverlayMatchupTips({ yourId, enemyId }: { yourId: number; enemyId: number }) {
-  const tips = useMatchupTips(yourId, enemyId).slice(0, 2);
-  if (tips.length === 0) return null;
+/** The small box that stays on screen while TAB is not held. */
+function LiveStats({ game, show, goal, rootRef, style }: {
+  game: LiveGameState; show: MiniStat[]; goal: GameGoal | null;
+  rootRef: React.RefObject<HTMLDivElement | null>; style: React.CSSProperties;
+}) {
+  const me = findMe(game, null);
+  const live = me?.live;
+  const minutes = Math.max(1, (game.live_data?.game_time ?? 0) / 60);
+  const now = me ? liveGoal(game, me, goal) : null;
+  const kills = game.allies.reduce((s, p) => s + (p.live?.kills ?? 0), 0);
+  const stat = (key: MiniStat) => {
+    if (!live) return null;
+    switch (key) {
+      case "cs_min": return <><b>{(live.cs / minutes).toFixed(1)}</b> CS/min</>;
+      case "gold_min": return <><b>{Math.round((game.gold_earned ?? 0) / minutes)}</b> gold/min</>;
+      case "cs": return <><b>{live.cs}</b> CS</>;
+      case "kda": return <><b>{live.kills}/{live.deaths}/{live.assists}</b> KDA</>;
+      case "kp": return <><b>{kills > 0 ? Math.round((live.kills + live.assists) / kills * 100) : 0}%</b> KP</>;
+      case "vision": return <><b>{Math.round(live.ward_score)}</b> vision</>;
+      // The unit is in the goal itself: "4 goal ≤ 5 deaths".
+      case "goal": return now && goal ? <><b className={now.met ? "is-met" : "is-missed"}>{now.value}</b> goal {goalText(goal)}</> : null;
+    }
+  };
+  const cells = MINI_STATS.filter(m => show.includes(m.key)).map(m => ({ key: m.key, cell: stat(m.key) })).filter(c => c.cell);
   return (
-    <div className="ov-card ov-note ov-tips">
-      <div className="ov-plan-header">
-        <span className="ov-plan-header-title">Matchup tips</span>
-        <ChampionIcon championId={enemyId} size={18} />
-      </div>
-      {tips.map((t, i) => <p key={i} className={`ov-tip ov-tip-${t.tone}`}>{t.text}</p>)}
+    <div className="overlay ov-mini-root" ref={rootRef} style={style}>
+      {cells.length > 0 && (
+        <div className="ov-card ov-mini">{cells.map(c => <span key={c.key}>{c.cell}</span>)}</div>
+      )}
     </div>
   );
 }
