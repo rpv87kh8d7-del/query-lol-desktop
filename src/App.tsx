@@ -6,7 +6,7 @@ import { Toggle, Segmented, Select, GearIcon, useDismiss, SectionLabel, Badge, C
 import { Home, weekLp } from "./Home";
 import { trackedGames, type GameMistakes, type ReviewItem } from "./habits";
 import { useRecordings, RecordingCard, RecordingPlayer, RecordingsLibrary, RecordingNotice, RecIndicator, WatchPill, fmtClock as fmtGameClock, type Recording, type ChampionMap, type RecordingStatus, type Mistake } from "./recordings";
-import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import "./App.css";
 import "./champ-select.css";
 import logoUrl from "./assets/logo.png";
@@ -2453,8 +2453,7 @@ function App() {
       loadRuneData().then(() => setRunesLoaded(true));
       loadItemData();
     });
-    const unlisten = listen<AppState>("app-state-changed", (e) => setState(e.payload));
-    return () => { unlisten.then(fn => fn()); };
+    return listenState(setState);
   }, []);
 
   function showError(msg: string) {
@@ -6198,6 +6197,28 @@ function BuildCard({ build, alternatives, matchup, championId, runesLoaded }: {
 
 // --- Overlay Window ---
 
+/** What changes from second to second in a game (`LiveTick` in models.rs). */
+type LiveTick = Pick<LiveGameState, "allies" | "enemies" | "live_data" | "gold_earned">;
+
+/**
+ * Follows the backend's state: all of it when something changes, and during a
+ * game only the live numbers each second. Listens as this window, because
+ * `listen` from the event module also gets what is meant for other windows.
+ */
+function listenState<S extends AppState | null>(setState: React.Dispatch<React.SetStateAction<S>>, heard?: () => void): () => void {
+  const win = getCurrentWebviewWindow();
+  let hasGame = false;
+  const track = (s: AppState) => { hasGame = !!s.live_game; setState(s as S); };
+  const full = win.listen<AppState>("app-state-changed", (e) => { heard?.(); track(e.payload); });
+  const live = win.listen<LiveTick>("live-changed", (e) => {
+    heard?.();
+    // Numbers for a game this window has not heard of: get the rest first.
+    if (!hasGame) { invoke<AppState>("get_state").then(track).catch(() => {}); return; }
+    setState(prev => prev?.live_game ? { ...prev, live_game: { ...prev.live_game, ...e.payload } } : prev);
+  });
+  return () => { full.then(fn => fn()); live.then(fn => fn()); };
+}
+
 function OverlayApp() {
   const [state, setState] = useState<AppState | null>(null);
 
@@ -6211,10 +6232,10 @@ function OverlayApp() {
       invoke<AppState>("get_state").then(setState).catch(() => {});
     }, 1000);
     invoke<AppState>("get_state").then(setState).catch(() => {});
-    const unlisten = listen<AppState>("app-state-changed", (e) => { last = Date.now(); setState(e.payload); });
+    const unlistenState = listenState(setState, () => { last = Date.now(); });
     ensureVersion().then(() => { loadChampionData(); loadItemData(); });
-    const unlistenFull = listen<boolean>("overlay-full", (e) => setFull(e.payload));
-    return () => { clearInterval(poll); unlisten.then(fn => fn()); unlistenFull.then(fn => fn()); };
+    const unlistenFull = getCurrentWebviewWindow().listen<boolean>("overlay-full", (e) => setFull(e.payload));
+    return () => { clearInterval(poll); unlistenState(); unlistenFull.then(fn => fn()); };
   }, []);
   // All of it while TAB is held, else only CS and gold per minute.
   const [full, setFull] = useState(true);

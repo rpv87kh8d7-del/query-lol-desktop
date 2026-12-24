@@ -809,6 +809,23 @@ pub struct LiveGameState {
     pub gold_seen: Option<(f64, f64)>,
 }
 
+/// What a poll of the running game can change (`lcu::apply_live_data`). Sent
+/// every second instead of the whole `AppState`, which also carries the match
+/// history and the builds. Borrowed, so the trace and snapshots are not copied.
+#[derive(Clone, Serialize)]
+pub struct LiveTick<'a> {
+    pub allies: &'a [LiveGamePlayer],
+    pub enemies: &'a [LiveGamePlayer],
+    pub live_data: &'a Option<LiveGameData>,
+    pub gold_earned: f64,
+}
+
+impl<'a> From<&'a LiveGameState> for LiveTick<'a> {
+    fn from(g: &'a LiveGameState) -> Self {
+        LiveTick { allies: &g.allies, enemies: &g.enemies, live_data: &g.live_data, gold_earned: g.gold_earned }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveGamePlayer {
     pub champion_id: i64,

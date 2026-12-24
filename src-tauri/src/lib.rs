@@ -244,6 +244,22 @@ fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
     }
 }
 
+/// Whether the main window is on screen: not minimised and not in the tray.
+/// If that cannot be told, it counts as on screen.
+fn main_window_open(app: &tauri::AppHandle) -> bool {
+    app.get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false))
+}
+
+/// Sends the running game's numbers to the windows: always to the overlay
+/// (its voice cues run while it is hidden), to the main window only when it is
+/// open. Once open again it is up to date with the next poll.
+fn emit_live(app: &tauri::AppHandle, live: &models::LiveGameState, main_open: bool) {
+    let _ = app.emit_filter("live-changed", models::LiveTick::from(live), |target| {
+        matches!(target, tauri::EventTarget::WebviewWindow { label } if label == "overlay" || (main_open && label == "main"))
+    });
+}
+
 /// Whether the QueryLoL main window has keyboard focus. A notification is
 /// pointless when the user is already looking at the app.
 fn main_window_focused(app: &tauri::AppHandle) -> bool {
@@ -774,6 +790,9 @@ struct LaneData {
     champions: Vec<advisor::LaneChampion>,
 }
 
+/// How often a running game sends the whole state rather than a `LiveTick`.
+const FULL_STATE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
 async fn poll_loop(
     creds: models::LcuCredentials,
     state: SharedState,
@@ -800,6 +819,8 @@ async fn poll_loop(
     // Re-fetches of an incomplete live-game roster, and when the last ran.
     let mut roster_refetches: u32 = 0;
     let mut last_roster_refetch: Option<std::time::Instant> = None;
+    // When the whole state last went out during a game.
+    let mut full_sent: Option<std::time::Instant> = None;
     // One notification per ready check; reset once the phase moves on, so a
     // declined check followed by a new one notifies again.
     let mut ready_check_notified = false;
@@ -1277,11 +1298,19 @@ async fn poll_loop(
                 // Poll live client data API for real-time stats. Asked before
                 // taking the lock: the overlay's TAB check needs it 20x a second.
                 let answer = lcu::fetch_live_data().await;
+                let main_open = main_window_open(&app_handle);
                 let mut s = state.lock().await;
                 match (answer, s.live_game.as_mut()) {
                     (Ok((raw, polled_at)), Some(live)) => {
                         lcu::apply_live_data(live, &raw, polled_at, &my_name);
-                        let _ = app_handle.emit("app-state-changed", s.clone());
+                        // Everything now and then, should a window have missed
+                        // a change.
+                        if full_sent.is_none_or(|t| t.elapsed() >= FULL_STATE_EVERY) {
+                            full_sent = Some(std::time::Instant::now());
+                            let _ = app_handle.emit("app-state-changed", s.clone());
+                        } else {
+                            emit_live(&app_handle, live, main_open);
+                        }
                     }
                     (Err(e), _) => log::debug!("Live client poll: {}", e),
                     _ => {}

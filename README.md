@@ -4,7 +4,7 @@
 
 ## Changes in this fork
 
-Current version: **0.28.20**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.28.21**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -46,6 +46,7 @@ Current version: **0.28.20**. The largest changes come first; see [Version histo
 
 | Version | Changes |
 |---|---|
+| **0.28.21** | Less work during a game: only the live numbers are sent each second, and not to a minimised main window. GitHub builds reuse compiled libraries |
 | **0.28.20** | New home screen that also works without the client, short review of deaths and mistakes, recurring mistakes, adjustable stats box, Start League button, measured averages per rank and role, fairer post-game ranking, unused code removed |
 | **0.28.19** | Enemy lane estimate from 0.28.18 removed; GitHub builds the Windows version only |
 | **0.28.18** | Pick advisor, likely enemy lanes, CS and gold per minute always on screen, build found when opened mid-game, waits for the login |
