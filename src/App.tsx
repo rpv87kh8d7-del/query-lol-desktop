@@ -425,6 +425,7 @@ interface AppState {
   gpu_encoder_failed: boolean;
   record_games: boolean;
   match_found_notify: boolean;
+  close_to_tray: boolean;
   recording_supported: boolean;
   recording_permission: boolean;
   recording: RecordingStatus;
@@ -2926,6 +2927,13 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
               )}
             </div>
           )}
+          {navigator.userAgent.includes("Windows") && (
+            <div className="settings-group">
+              <h4 className="q-label">Window</h4>
+              <Toggle label="Keep running in the tray" hint="When you close the window"
+                checked={state.close_to_tray} onChange={() => set("set_close_to_tray", { enabled: !state.close_to_tray })} />
+            </div>
+          )}
           <div className="settings-group">
             <div className="settings-row">
               <span className="settings-row-label">Region <span className="settings-row-hint">for OP.GG data</span></span>
@@ -2951,7 +2959,7 @@ function App() {
     draft: null, ranked: null, lp_history: [], ban_suggestions: [], comfort_picks: [], prediction: null,
     match_history: [], live_game: null, post_game: null,
     game_mode: "classic", aram_bench: [], recommendations: [], ban_phase_active: false,
-    auto_apply: true, tts_enabled: false, cue_objectives: true, cue_recall: true, cue_wards: true, cue_items: true, cue_volume: 100, video_encoder: "auto", gpu_encoder_failed: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
+    auto_apply: true, tts_enabled: false, cue_objectives: true, cue_recall: true, cue_wards: true, cue_items: true, cue_volume: 100, video_encoder: "auto", gpu_encoder_failed: false, record_games: false, match_found_notify: true, close_to_tray: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
     game_goal: null, goal_history: [], team_items: null, overlay_scale: 1, overlay_opacity: 0.9,
   });
   const [runesLoaded, setRunesLoaded] = useState(false);

@@ -39,6 +39,12 @@ pub struct UserConfig {
     pub gpu_encoder_failed: bool,
     #[serde(default = "default_true")]
     pub match_found_notify: bool,
+    /// Closing the window keeps the app in the tray (Windows).
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    /// The player has been told so once.
+    #[serde(default)]
+    pub tray_hint_shown: bool,
     #[serde(default = "default_flash_key")]
     pub flash_key: String,
     #[serde(default = "default_overlay_scale")]

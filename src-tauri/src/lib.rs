@@ -7,6 +7,8 @@ mod models;
 mod opgg;
 mod recorder;
 mod tts;
+#[cfg(target_os = "windows")]
+mod tray;
 
 use models::{AppState, ConnectionStatus};
 use std::sync::Arc;
@@ -31,6 +33,7 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
     cfg.video_encoder = s.video_encoder.clone();
     cfg.record_games = s.record_games;
     cfg.match_found_notify = s.match_found_notify;
+    cfg.close_to_tray = s.close_to_tray;
     cfg.flash_key = s.flash_key.clone();
     cfg.overlay_scale = s.overlay_scale;
     cfg.overlay_opacity = s.overlay_opacity;
@@ -1508,6 +1511,22 @@ async fn set_match_found_notify(
     Ok(())
 }
 
+/// Whether closing the window keeps the app in the tray (Windows).
+#[tauri::command]
+async fn set_close_to_tray(
+    enabled: bool,
+    state: tauri::State<'_, SharedState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    tray::set_keep(enabled);
+    let mut s = state.lock().await;
+    s.close_to_tray = enabled;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_flash_key(
     key: String,
@@ -2064,12 +2083,20 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         log::info!("already running: showing the open window");
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-        }
+        tray::show_main(app);
     }));
+    #[cfg(target_os = "windows")]
+    let builder = builder.on_window_event(|window, event| {
+        tray::on_window_event(window, event, |app| {
+            // Say it once, ever: the app seems gone otherwise.
+            let mut cfg = config::load(app);
+            if !cfg.tray_hint_shown {
+                cfg.tray_hint_shown = true;
+                config::save(app, &cfg);
+                notify(app, "QueryLoL is still running", "Click its icon near the clock to open it, or right-click to quit.");
+            }
+        });
+    });
     let builder = builder
         .manage(recorder::SharedRecorder::default())
         .plugin(tauri_plugin_opener::init())
@@ -2099,6 +2126,7 @@ pub fn run() {
             write_pool_item_sets,
             set_tts_enabled,
             set_match_found_notify,
+            set_close_to_tray,
             set_flash_key,
             set_game_goal,
             speak,
@@ -2147,6 +2175,14 @@ pub fn run() {
                 s.video_encoder = cfg.video_encoder;
                 s.record_games = cfg.record_games;
                 s.match_found_notify = cfg.match_found_notify;
+                s.close_to_tray = cfg.close_to_tray;
+                #[cfg(target_os = "windows")]
+                {
+                    tray::set_keep(cfg.close_to_tray);
+                    if let Err(e) = tray::create(app.handle()) {
+                        log::warn!("tray: {e}");
+                    }
+                }
                 s.recording_permission = recorder::has_permission();
                 s.flash_key = cfg.flash_key;
                 s.overlay_scale = clamp_overlay_scale(cfg.overlay_scale);

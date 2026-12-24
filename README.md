@@ -4,7 +4,7 @@
 
 ## Changes in this fork
 
-Current version: **0.28.16**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.28.17**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -26,6 +26,7 @@ Current version: **0.28.16**. The largest changes come first; see [Version histo
 - **Speed and stability.** Requests have time limits and no longer block the app, OP.GG data is reused for 30 minutes, a slow answer is not taken for a closed client, and only one copy of the app runs at a time (Windows).
 - **Live game and champ select.** The live game screen scrolls when it doesn't fit the window, the build panel follows your own items rather than the first teammate's, objectives go to the right team when names carry a #TAG, and a failed build fetch is tried again. Adapted from [3lljay's fork](https://github.com/elljay619/3lljay-querylol) (MIT).
 - **Gold.** Items count at their full price in live games; the original added up only what the last step of each item cost (425 for Infinity Edge). Recordings show the real gold lead from the match, also older ones.
+- **Tray icon (Windows).** Closing the window used to leave the app running with no way back to it. It now goes to the tray, with Open and Quit there and a setting to quit instead.
 - **Display.** The overlay is no longer cut off at the bottom, and Back from the post-game summary stays closed.
 
 ### Good to know
@@ -38,6 +39,7 @@ Current version: **0.28.16**. The largest changes come first; see [Version histo
 
 | Version | Changes |
 |---|---|
+| **0.28.17** | Tray icon on Windows: closing the window keeps the app running, or quits it (setting) |
 | **0.28.16** | Removed in-game features that could break Riot's rules |
 | **0.28.15** | Gold lead: full item prices in live games, real gold in recordings |
 | **0.28.14** | Picture and sound in step in converted recordings; those converted by 0.28.13 are repaired at the next start |

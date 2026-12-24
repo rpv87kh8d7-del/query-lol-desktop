@@ -114,6 +114,8 @@ pub struct AppState {
     /// Native notification when the ready check pops, shown only while the
     /// QueryLoL window is not focused. Never accepts on the player's behalf.
     pub match_found_notify: bool,
+    /// Closing the window keeps the app in the tray (Windows).
+    pub close_to_tray: bool,
     pub recording_supported: bool,
     /// Screen Recording permission granted (macOS). Rechecked while the
     /// setting is on, since the user grants it in System Settings.
@@ -309,6 +311,7 @@ impl Default for AppState {
             gpu_encoder_failed: false,
             record_games: false,
             match_found_notify: true,
+            close_to_tray: true,
             recording_supported: crate::recorder::SUPPORTED,
             recording_permission: false,
             recording: RecordingStatus::default(),
