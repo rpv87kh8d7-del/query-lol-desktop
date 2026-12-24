@@ -231,16 +231,45 @@ pub async fn get_gameflow_phase(creds: &LcuCredentials) -> Result<String, String
 }
 
 pub async fn get_current_summoner(creds: &LcuCredentials) -> Result<LcuSummoner, String> {
-    let client = lcu_client();
-    let resp = client
-        .get(lcu_url(creds, "/lol-summoner/v1/current-summoner"))
-        .header("Authorization", auth_header(&creds.password))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to get summoner: {}", e))?;
+    logged_in(get_json(creds, "/lol-summoner/v1/current-summoner").await?)
+}
 
-    resp.json().await
-        .map_err(|e| format!("Failed to parse summoner: {}", e))
+/// While the client starts up it answers before anyone is logged in, with an
+/// error body or an empty name. Taking that as the player left the app without
+/// name, rank and history until it was restarted.
+fn logged_in(raw: serde_json::Value) -> Result<LcuSummoner, String> {
+    let mut summoner: LcuSummoner = serde_json::from_value(raw)
+        .map_err(|e| format!("Failed to parse summoner: {}", e))?;
+    summoner.game_name = summoner.game_name.filter(|n| !n.is_empty())
+        .or(summoner.display_name.take().filter(|n| !n.is_empty()));
+    if summoner.game_name.is_none() {
+        return Err("Nobody is logged in yet".into());
+    }
+    Ok(summoner)
+}
+
+async fn get_json(creds: &LcuCredentials, path: &str) -> Result<serde_json::Value, String> {
+    lcu_client().get(lcu_url(creds, path))
+        .header("Authorization", auth_header(&creds.password))
+        .send().await.and_then(|r| r.error_for_status())
+        .map_err(|e| format!("{path}: {e}"))?
+        .json().await
+        .map_err(|e| format!("{path}: {e}"))
+}
+
+/// The player's mastery on every champion they have played.
+pub async fn get_mastery(creds: &LcuCredentials) -> Result<std::collections::HashMap<i64, crate::advisor::Mastery>, String> {
+    let raw = get_json(creds, "/lol-champion-mastery/v1/local-player/champion-mastery").await?;
+    Ok(raw.as_array().into_iter().flatten().filter_map(|m| Some((
+        m["championId"].as_i64()?,
+        crate::advisor::Mastery { level: m["championLevel"].as_i64().unwrap_or(0), points: m["championPoints"].as_i64()? },
+    ))).collect())
+}
+
+/// Champions the player owns or has in the free rotation.
+pub async fn get_pickable_champions(creds: &LcuCredentials) -> Result<std::collections::HashSet<i64>, String> {
+    let raw = get_json(creds, "/lol-champ-select/v1/pickable-champion-ids").await?;
+    Ok(raw.as_array().into_iter().flatten().filter_map(|v| v.as_i64()).collect())
 }
 
 pub async fn get_champ_select_session(creds: &LcuCredentials) -> Result<ChampSelectSession, String> {
@@ -976,6 +1005,7 @@ pub fn extract_draft_state(session: &ChampSelectSession) -> DraftState {
             champion_id: champ_id,
             position: p.assigned_position.clone().unwrap_or_default().to_lowercase(),
             is_local: p.cell_id == my_cell,
+            position_estimated: false,
         }
     }).collect();
 
@@ -989,6 +1019,7 @@ pub fn extract_draft_state(session: &ChampSelectSession) -> DraftState {
             champion_id: champ_id,
             position: p.assigned_position.clone().unwrap_or_default().to_lowercase(),
             is_local: false,
+            position_estimated: false,
         }
     }).collect();
 
@@ -2504,7 +2535,7 @@ pub async fn get_live_game(creds: &LcuCredentials, me: &LocalIdentity) -> Result
     }
 
     info!("Live game: {} allies, {} enemies with ranks", allies.len(), enemies.len());
-    Ok(LiveGameState { queue_id, queue_name, allies, enemies, live_data: None, recommended_build: None, recommended_alternatives: None })
+    Ok(LiveGameState { queue_id, queue_name, allies, enemies, live_data: None, recommended_build: None, recommended_alternatives: None, gold_earned: 0.0, gold_seen: None })
 }
 
 // ============================================================
@@ -2576,6 +2607,19 @@ fn log_ward_items(items: Option<&Vec<serde_json::Value>>, game_time: f64) {
         info!("ward items at {:.0}s: {}", game_time, if now.is_empty() { "none" } else { &now });
         *last = now;
     }
+}
+
+/// Adds up what the player earns. The game reports gold in hand and items but
+/// not the total: those two alone lose everything spent on potions and wards,
+/// and drop when an item is sold. Counts from what is there at the first poll.
+fn track_gold(live: &mut LiveGameState, in_hand: f64, items: f64) {
+    match live.gold_seen {
+        None => live.gold_earned = in_hand + items,
+        // Selling or undoing gives gold for an item: not earned.
+        Some((_, before)) if items < before => {}
+        Some((had, _)) => live.gold_earned += (in_hand - had).max(0.0),
+    }
+    live.gold_seen = Some((in_hand, items));
 }
 
 /// Updates the LiveGameState with one answer from `fetch_live_data`.
@@ -2752,6 +2796,10 @@ pub fn apply_live_data(live_state: &mut LiveGameState, raw: &serde_json::Value, 
                 }
             }
         }
+    }
+    let mine = live_state.allies.iter().find(|p| p.is_local).and_then(|p| p.live.as_ref()).map(|l| (l.current_gold, l.total_gold));
+    if let Some((in_hand, items)) = mine {
+        track_gold(live_state, in_hand, items);
     }
 
     // Calculate gold totals from matched players (allies/enemies already known)
@@ -3464,7 +3512,7 @@ mod live_data_tests {
     }
 
     fn game(allies: Vec<LiveGamePlayer>, enemies: Vec<LiveGamePlayer>) -> LiveGameState {
-        LiveGameState { queue_id: 420, queue_name: "Ranked".into(), allies, enemies, live_data: None, recommended_build: None, recommended_alternatives: None }
+        LiveGameState { queue_id: 420, queue_name: "Ranked".into(), allies, enemies, live_data: None, recommended_build: None, recommended_alternatives: None, gold_earned: 0.0, gold_seen: None }
     }
 
     fn answer(time: f64) -> serde_json::Value {
@@ -3489,6 +3537,30 @@ mod live_data_tests {
         assert!(g.allies[0].is_local && !g.enemies[0].is_local);
         assert_eq!(g.allies[0].live.as_ref().unwrap().current_gold, 500.0);
         assert!(g.live_data.unwrap().events[0].label.starts_with("Ally"));
+    }
+
+    #[test]
+    fn earned_gold_survives_shopping() {
+        let mut g = game(vec![], vec![]);
+        for (hand, items, total) in [
+            (500.0, 0.0, 500.0),
+            (50.0, 450.0, 500.0),   // bought
+            (350.0, 450.0, 800.0),  // earned 300
+            (200.0, 450.0, 800.0),  // potions: spent, still earned
+            (515.0, 0.0, 800.0),    // sold the item
+            (615.0, 0.0, 900.0),
+        ] {
+            track_gold(&mut g, hand, items);
+            assert_eq!(g.gold_earned, total, "{hand} {items}");
+        }
+    }
+
+    #[test]
+    fn waits_for_the_login() {
+        assert!(logged_in(json!({"errorCode": "RPC_ERROR", "httpStatus": 404, "message": "You are not logged in."})).is_err());
+        assert!(logged_in(json!({"gameName": "", "displayName": "", "summonerId": 0})).is_err());
+        assert_eq!(logged_in(json!({"gameName": "Ana", "displayName": "", "summonerId": 1})).unwrap().game_name.unwrap(), "Ana");
+        assert_eq!(logged_in(json!({"displayName": "Ana"})).unwrap().game_name.unwrap(), "Ana");
     }
 
     #[test]

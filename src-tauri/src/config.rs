@@ -42,6 +42,9 @@ pub struct UserConfig {
     /// Closing the window keeps the app in the tray (Windows).
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// CS and gold per minute stay on screen during the game.
+    #[serde(default = "default_true")]
+    pub live_stats: bool,
     /// The player has been told so once.
     #[serde(default)]
     pub tray_hint_shown: bool,

@@ -37,6 +37,9 @@ pub struct DraftPlayer {
     pub champion_id: i64,
     pub position: String,
     pub is_local: bool,
+    /// The client did not say; `position` is our guess.
+    #[serde(default)]
+    pub position_estimated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,20 +48,6 @@ pub struct DraftState {
     pub enemies: Vec<DraftPlayer>,
     pub ally_bans: Vec<i64>,
     pub enemy_bans: Vec<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PickRecommendation {
-    pub champion_id: i64,
-    pub score: f64,
-    pub win_rate: f64,
-    pub meta_wr: f64,
-    pub counter_bonus: f64,
-    pub comfort_score: f64,
-    pub comfort_games: i32,
-    pub counters_count: i32,
-    pub synergies_count: i32,
-    pub top_counter_targets: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,12 +68,11 @@ pub struct AppState {
     pub build_alternatives: Option<BuildAlternatives>,
     pub counters: std::collections::HashMap<String, f64>,
     pub draft: Option<DraftState>,
-    pub recommendations: Vec<PickRecommendation>,
+    pub advice: Option<crate::advisor::PickAdvice>,
     pub ranked: Option<RankedInfo>,
     pub lp_history: Vec<crate::config::LpEntry>,
     pub ban_suggestions: Vec<BanSuggestion>,
     pub ban_phase_active: bool,
-    pub comfort_picks: Vec<ComfortPick>,
     pub match_history: Vec<MatchHistoryEntry>,
     pub live_game: Option<LiveGameState>,
     pub prediction: Option<GamePrediction>,
@@ -116,6 +104,8 @@ pub struct AppState {
     pub match_found_notify: bool,
     /// Closing the window keeps the app in the tray (Windows).
     pub close_to_tray: bool,
+    /// CS and gold per minute stay on screen during the game.
+    pub live_stats: bool,
     pub recording_supported: bool,
     /// Screen Recording permission granted (macOS). Rechecked while the
     /// setting is on, since the user grants it in System Settings.
@@ -286,12 +276,11 @@ impl Default for AppState {
             build_alternatives: None,
             counters: std::collections::HashMap::new(),
             draft: None,
-            recommendations: vec![],
+            advice: None,
             ranked: None,
             lp_history: vec![],
             ban_suggestions: vec![],
             ban_phase_active: false,
-            comfort_picks: vec![],
             match_history: vec![],
             prediction: None,
             live_game: None,
@@ -312,6 +301,7 @@ impl Default for AppState {
             record_games: false,
             match_found_notify: true,
             close_to_tray: true,
+            live_stats: true,
             recording_supported: crate::recorder::SUPPORTED,
             recording_permission: false,
             recording: RecordingStatus::default(),
@@ -553,6 +543,9 @@ pub struct OpggPositionStats {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpggPositionWinRate {
+    /// Share of the champion's games played in this lane.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub role_rate: f64,
     #[serde(default, deserialize_with = "null_as_default")]
     pub win_rate: f64,
     #[serde(default, deserialize_with = "null_as_default")]
@@ -743,13 +736,6 @@ pub struct BanSuggestion {
 
 // --- Comfort picks ---
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ComfortPick {
-    pub champion_id: i64,
-    pub games_played: i32,
-    pub meta_win_rate: f64,
-}
-
 // --- Match history ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -821,6 +807,12 @@ pub struct LiveGameState {
     pub recommended_build: Option<ChampionBuild>,
     #[serde(default)]
     pub recommended_alternatives: Option<BuildAlternatives>,
+    /// Gold the player has earned so far, see `lcu::track_gold`.
+    #[serde(default)]
+    pub gold_earned: f64,
+    /// Gold in hand and item value at the last poll.
+    #[serde(skip)]
+    pub gold_seen: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

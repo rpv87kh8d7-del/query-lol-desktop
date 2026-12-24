@@ -1,4 +1,5 @@
 use crate::models::*;
+use crate::advisor::{LaneChampion, Matchups, LANES};
 use log::{info, warn};
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
@@ -591,21 +592,38 @@ pub async fn fetch_matchup_data(
     Ok(data.data)
 }
 
-/// Fetch counters for a specific champion (used by recommend_picks).
-pub async fn fetch_counters(
-    region: &str,
-    champion_id: i64,
-    position: &str,
-) -> Result<HashMap<i64, f64>, String> {
+/// (wins, games) of a champion against each lane opponent.
+pub async fn fetch_matchups(region: &str, champion_id: i64, position: &str) -> Result<Arc<Matchups>, String> {
     let data = fetch_champion_page(region, champion_id, position).await?;
+    Ok(Arc::new(data.data.counters.iter().filter(|c| c.play > 0).map(|c| (c.champion_id, (c.win, c.play))).collect()))
+}
 
-    let mut counters = HashMap::new();
-    for c in &data.data.counters {
-        if c.play > 0 {
-            counters.insert(c.champion_id, c.win as f64 / c.play as f64);
+/// A champion's win rate against each lane opponent.
+pub async fn fetch_counters(region: &str, champion_id: i64, position: &str) -> Result<HashMap<i64, f64>, String> {
+    let matchups = fetch_matchups(region, champion_id, position).await?;
+    Ok(matchups.iter().map(|(id, (win, play))| (*id, *win as f64 / *play as f64)).collect())
+}
+
+/// Every champion played in a lane, and how each champion splits its games
+/// between lanes.
+pub async fn fetch_lanes(region: &str, position: &str) -> Result<(Vec<LaneChampion>, HashMap<i64, [f64; 5]>), String> {
+    let data = fetch_tier_list_response(&format!("{}/{}/champions/ranked", OPGG_API_BASE, region)).await?;
+    let mut lane = vec![];
+    let mut rates = HashMap::new();
+    for champ in &data.data {
+        let mut split = [0.0; 5];
+        for p in &champ.positions {
+            let name = p.name.to_lowercase();
+            if name == position {
+                lane.push(LaneChampion { id: champ.id, win_rate: p.stats.win_rate, pick_rate: p.stats.pick_rate });
+            }
+            if let Some(i) = LANES.iter().position(|(_, opgg)| name == *opgg) {
+                split[i] = p.stats.role_rate;
+            }
         }
+        rates.insert(champ.id, split);
     }
-    Ok(counters)
+    Ok((lane, rates))
 }
 
 /// Fetch game_lengths data for a champion to analyze early/late power.
@@ -714,28 +732,6 @@ pub async fn generate_prediction(
     })
 }
 
-/// Fetch tier list for a position. Champions in `always_include` bypass the
-/// minimum pick-rate filter (used to surface comfort picks even if off-meta).
-pub async fn fetch_tier_list(
-    region: &str,
-    position: &str,
-    always_include: &std::collections::HashSet<i64>,
-) -> Result<Vec<(i64, f64, i64)>, String> {
-    let url = format!("{}/{}/champions/ranked", OPGG_API_BASE, region);
-    let data = fetch_tier_list_response(&url).await?;
-
-    let mut results = vec![];
-    for champ in &data.data {
-        if let Some(pos) = champ.positions.iter().find(|p| p.name.to_lowercase() == position) {
-            if pos.stats.pick_rate > 0.005 || always_include.contains(&champ.id) {
-                results.push((champ.id, pos.stats.win_rate, pos.stats.tier));
-            }
-        }
-    }
-    results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(results)
-}
-
 /// Fetch ban suggestions for a position (high threat champions).
 pub async fn fetch_ban_suggestions(
     region: &str,
@@ -811,100 +807,6 @@ pub async fn fetch_aram_win_rates(
         }
     }
     Ok(rates)
-}
-
-/// Generate pick recommendations with a breakdown of meta / counter / comfort
-/// signals. The frontend folds in team-comp synergy on top of this output and
-/// computes the final ranked score.
-///
-/// `comfort_map` maps champion_id → games played recently (from match history).
-/// `ban_suggestion_ids` is used as a proxy threat list when no enemy has locked
-/// in yet (first-pick fallback), so even early picks get some counter signal.
-pub async fn recommend_picks(
-    region: &str,
-    position: &str,
-    enemies_with_pos: &[(i64, String)],
-    banned_ids: &[i64],
-    ally_champion_ids: &[i64],
-    comfort_map: &HashMap<i64, i32>,
-    ban_suggestion_ids: &[i64],
-) -> Result<Vec<PickRecommendation>, String> {
-    let comfort_ids: std::collections::HashSet<i64> = comfort_map.keys().copied().collect();
-    let tier_list = fetch_tier_list(region, position, &comfort_ids).await?;
-
-    // Resolve threats: real locked enemies first, otherwise fall back to the
-    // top ban-suggestion champions (treated as if they were enemies in our lane).
-    let threats: Vec<(i64, String)> = if !enemies_with_pos.is_empty() {
-        enemies_with_pos.to_vec()
-    } else {
-        ban_suggestion_ids.iter().take(3)
-            .map(|id| (*id, position.to_string()))
-            .collect()
-    };
-
-    let mut threat_counter_data: Vec<(i64, HashMap<i64, f64>)> = vec![];
-    for (threat_id, threat_pos) in &threats {
-        if *threat_id > 0 {
-            let pos = if threat_pos.is_empty() { "mid" } else { threat_pos };
-            if let Ok(counters) = fetch_counters(region, *threat_id, pos).await {
-                threat_counter_data.push((*threat_id, counters));
-            }
-        }
-    }
-
-    let all_picked: Vec<i64> = enemies_with_pos.iter()
-        .map(|(id, _)| *id)
-        .chain(ally_champion_ids.iter().copied())
-        .filter(|&id| id > 0)
-        .collect();
-
-    let mut recommendations: Vec<PickRecommendation> = vec![];
-
-    for (champ_id, win_rate, _tier) in &tier_list {
-        if banned_ids.contains(champ_id) || all_picked.contains(champ_id) {
-            continue;
-        }
-
-        // Per-threat counter advantage; remember which threats we counter hardest
-        // so the frontend can render "Counters Zed" style reason chips.
-        let mut per_threat: Vec<(i64, f64)> = vec![];
-        for (threat_id, threat_counters) in &threat_counter_data {
-            if let Some(&enemy_wr_vs_us) = threat_counters.get(champ_id) {
-                let advantage = 0.5 - enemy_wr_vs_us;
-                per_threat.push((*threat_id, advantage));
-            }
-        }
-        let counter_bonus: f64 = per_threat.iter().map(|(_, a)| *a).sum();
-        let counters_count: i32 = per_threat.iter().filter(|(_, a)| *a > 0.0).count() as i32;
-
-        let mut top_targets: Vec<(i64, f64)> = per_threat.iter()
-            .filter(|(_, a)| *a > 0.0).copied().collect();
-        top_targets.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let top_counter_targets: Vec<i64> = top_targets.iter().take(2).map(|(id, _)| *id).collect();
-
-        let comfort_games = comfort_map.get(champ_id).copied().unwrap_or(0);
-        // 5 games → max comfort; ramps linearly below that.
-        let comfort_score = (comfort_games as f64 / 5.0).min(1.0);
-
-        let score = *win_rate + counter_bonus * 0.3;
-
-        recommendations.push(PickRecommendation {
-            champion_id: *champ_id,
-            score,
-            win_rate: *win_rate,
-            meta_wr: *win_rate,
-            counter_bonus,
-            comfort_score,
-            comfort_games,
-            counters_count,
-            synergies_count: 0,
-            top_counter_targets,
-        });
-    }
-
-    recommendations.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-    recommendations.truncate(12);
-    Ok(recommendations)
 }
 
 #[cfg(test)]

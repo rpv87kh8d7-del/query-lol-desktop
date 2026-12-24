@@ -1,3 +1,4 @@
+mod advisor;
 mod clip;
 mod config;
 mod lcu;
@@ -7,6 +8,8 @@ mod models;
 mod opgg;
 mod recorder;
 mod tts;
+#[cfg(target_os = "windows")]
+mod overlay_windows;
 #[cfg(target_os = "windows")]
 mod tray;
 
@@ -34,6 +37,7 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
     cfg.record_games = s.record_games;
     cfg.match_found_notify = s.match_found_notify;
     cfg.close_to_tray = s.close_to_tray;
+    cfg.live_stats = s.live_stats;
     cfg.flash_key = s.flash_key.clone();
     cfg.overlay_scale = s.overlay_scale;
     cfg.overlay_opacity = s.overlay_opacity;
@@ -475,7 +479,7 @@ async fn watcher_loop(state: SharedState, app_handle: tauri::AppHandle) {
                     let (history, ranked) = tokio::join!(lcu::get_match_history(&creds), lcu::get_ranked_stats(&creds));
                     let mut s = state.lock().await;
                     s.status = ConnectionStatus::Connected;
-                    s.summoner_name = summoner.game_name.or(summoner.display_name);
+                    s.summoner_name = summoner.game_name;
                     s.summoner_id = summoner.summoner_id;
                     let new_puuid = summoner.puuid.filter(|p| !p.is_empty());
                     // Hydrate lp_history from the right bucket on first
@@ -644,10 +648,89 @@ async fn rune_page_name(creds: &models::LcuCredentials, champion_id: Option<i64>
     lcu::rune_page_title(champion.as_deref(), opponent.as_deref())
 }
 
+/// Gathers what the pick advisor needs: matchups, mastery and recent games.
+async fn pick_advice(
+    state: &SharedState,
+    draft: &models::DraftState,
+    region: &str,
+    position: &str,
+    lane: &[advisor::LaneChampion],
+    mastery: &std::collections::HashMap<i64, advisor::Mastery>,
+    pickable: &std::collections::HashSet<i64>,
+) -> advisor::PickAdvice {
+    let picked = |p: &&models::DraftPlayer| p.champion_id > 0;
+    let me = draft.allies.iter().find(|a| a.is_local);
+    let allies: Vec<i64> = draft.allies.iter().filter(|a| !a.is_local).filter(picked).map(|a| a.champion_id).collect();
+    let taken: std::collections::HashSet<i64> = allies.iter().copied()
+        .chain(draft.enemies.iter().filter(picked).map(|e| e.champion_id))
+        .chain(draft.ally_bans.iter().chain(&draft.enemy_bans).copied())
+        .collect();
+    let opponent = draft.enemies.iter().filter(picked)
+        .find(|e| !e.position.is_empty() && map_position(&e.position) == position);
+
+    let facing: Vec<i64> = match opponent {
+        Some(e) => vec![e.champion_id],
+        None => advisor::likely_opponents(lane, &taken).iter().map(|o| o.champion_id).collect(),
+    };
+    let requests: Vec<_> = facing.into_iter().map(|id| {
+        let (region, position) = (region.to_string(), position.to_string());
+        (id, tokio::spawn(async move { opgg::fetch_matchups(&region, id, &position).await }))
+    }).collect();
+    let mut matchups = std::collections::HashMap::new();
+    for (id, request) in requests {
+        match request.await {
+            Ok(Ok(m)) => { matchups.insert(id, m); }
+            Ok(Err(e)) => log::warn!("No matchups for {}: {}", id, e),
+            Err(e) => log::warn!("Matchup request for {} died: {}", id, e),
+        }
+    }
+
+    let mut recent = std::collections::HashMap::new();
+    for m in &state.lock().await.match_history { *recent.entry(m.champion_id).or_insert(0) += 1; }
+
+    advisor::advise(&advisor::Draft {
+        position,
+        lane,
+        opponent: opponent.map(|e| e.champion_id),
+        opponent_estimated: opponent.is_some_and(|e| e.position_estimated),
+        matchups: &matchups,
+        allies: &allies,
+        taken: &taken,
+        pickable,
+        hovered: me.map(|m| m.champion_id).filter(|id| *id > 0 && !taken.contains(id)),
+        mastery,
+        recent: &recent,
+    })
+}
+
+/// The player's champion and OP.GG lane in the running game, to look its
+/// build up when the app was opened after champion select.
+fn my_pick(s: &models::AppState) -> Option<(i64, &'static str)> {
+    let game = s.live_game.as_ref()?;
+    let mode = game.live_data.as_ref()?.game_mode.as_str();
+    let me = game.allies.iter().find(|p| p.is_local && p.champion_id > 0)?;
+    let lane = match mode {
+        "ARAM" => "aram",
+        "CLASSIC" | "PRACTICETOOL" | "SWIFTPLAY" => match me.position.to_lowercase().as_str() {
+            "" | "none" => advisor::main_lane(&s.match_history).unwrap_or("mid"),
+            p => map_position(p),
+        },
+        _ => return None,
+    };
+    Some((me.champion_id, lane))
+}
+
 /// Wait before a failed build fetch is repeated: 3 s, doubling up to 30 s, so
 /// an OP.GG outage is not met with a request on every poll.
 fn build_retry_delay(failures: u32) -> std::time::Duration {
     std::time::Duration::from_secs((3u64 << failures.min(4)).min(30))
+}
+
+struct LaneData {
+    region: String,
+    position: &'static str,
+    champions: Vec<advisor::LaneChampion>,
+    rates: std::collections::HashMap<i64, [f64; 5]>,
 }
 
 async fn poll_loop(
@@ -662,6 +745,13 @@ async fn poll_loop(
     // A failed build fetch is tried again later: (failures so far, when).
     let mut build_retry: Option<(u32, std::time::Instant)> = None;
     let mut matchup_key: Option<(i64, i64)> = None;
+    // The lane we advise for: its champions, and everyone's usual lanes.
+    let mut lanes: Option<LaneData> = None;
+    let mut lanes_tried: Option<std::time::Instant> = None;
+    // Read again on every champion select: both change between games.
+    let mut mastery = std::collections::HashMap::new();
+    let mut pickable = std::collections::HashSet::new();
+    let mut build_tried: Option<std::time::Instant> = None;
     // Bounded retries for backfilling the post-game gold chart from the LCU.
     let mut timeline_backfill_tries: u32 = 0;
     // The game whose summary already uses the match's own timeline.
@@ -699,7 +789,7 @@ async fn poll_loop(
                 s.matchup = None;
                 s.counters.clear();
                 s.draft = None;
-                s.recommendations = vec![];
+                s.advice = None;
                 let _ = app_handle.emit("app-state-changed", s.clone());
                 break;
             }
@@ -744,7 +834,7 @@ async fn poll_loop(
         ready_check_notified = false;
 
         if phase == "ChampSelect" {
-            // Detect game mode + fetch ban suggestions + comfort picks on first tick
+            // Detect game mode + fetch ban suggestions on first tick
             let first_tick = state.lock().await.status != ConnectionStatus::ChampSelect;
             if first_tick {
                 let mut is_aram_mode = false;
@@ -755,11 +845,7 @@ async fn poll_loop(
                 }
 
                 if !is_aram_mode {
-                    // Extract what we need from state BEFORE making HTTP calls
-                    let (region, history) = {
-                        let s = state.lock().await;
-                        (s.region.clone(), s.match_history.clone())
-                    };
+                    let region = state.lock().await.region.clone();
 
                     if let Ok(session) = lcu::get_champ_select_session(&creds).await {
                         let my_pos = session.my_team.iter()
@@ -773,35 +859,13 @@ async fn poll_loop(
                         if let Ok(bans) = opgg::fetch_ban_suggestions(&region, opgg_pos).await {
                             state.lock().await.ban_suggestions = bans;
                         }
-
-                        // Calculate comfort picks from match history
-                        let mut champ_counts: std::collections::HashMap<i64, i32> = std::collections::HashMap::new();
-                        for m in &history {
-                            *champ_counts.entry(m.champion_id).or_insert(0) += 1;
-                        }
-                        let mut top_champs: Vec<(i64, i32)> = champ_counts.into_iter()
-                            .filter(|(_, count)| *count >= 2)
-                            .collect();
-                        top_champs.sort_by(|a, b| b.1.cmp(&a.1));
-                        top_champs.truncate(3);
-
-                        if !top_champs.is_empty() {
-                            let champ_ids: Vec<i64> = top_champs.iter().map(|(id, _)| *id).collect();
-                            if let Ok(win_rates) = opgg::fetch_champion_win_rates(
-                                &region, opgg_pos, &champ_ids
-                            ).await {
-                                let comfort: Vec<models::ComfortPick> = top_champs.iter().map(|(id, count)| {
-                                    models::ComfortPick {
-                                        champion_id: *id,
-                                        games_played: *count,
-                                        meta_win_rate: win_rates.get(id).copied().unwrap_or(0.5),
-                                    }
-                                }).collect();
-                                state.lock().await.comfort_picks = comfort;
-                            }
-                        }
                     }
                 }
+                mastery.clear();
+                pickable.clear();
+                lanes = None;
+                lanes_tried = None;
+                last_draft_hash = 0;
             }
             let is_aram = state.lock().await.game_mode == "aram";
 
@@ -811,7 +875,30 @@ async fn poll_loop(
             };
 
             let (mut champion_id, position, champion_locked) = lcu::extract_champion_from_session(&session);
-            let draft = lcu::extract_draft_state(&session);
+            let mut draft = lcu::extract_draft_state(&session);
+
+            // The lane we advise for, and the enemy lanes the client hides.
+            if !is_aram {
+                let (region, my_lane) = {
+                    let s = state.lock().await;
+                    let assigned = draft.allies.iter().find(|a| a.is_local).map_or("", |a| a.position.as_str());
+                    (s.region.clone(), if assigned.is_empty() { advisor::main_lane(&s.match_history).unwrap_or("mid") } else { map_position(assigned) })
+                };
+                let known = lanes.as_ref().is_some_and(|l| l.region == region && l.position == my_lane);
+                if !known && lanes_tried.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(15)) {
+                    lanes_tried = Some(std::time::Instant::now());
+                    match opgg::fetch_lanes(&region, my_lane).await {
+                        Ok((champions, rates)) => {
+                            lanes = Some(LaneData { region, position: my_lane, champions, rates });
+                            lanes_tried = None;
+                        }
+                        Err(e) => log::warn!("No lane data: {}", e),
+                    }
+                }
+                if let Some(l) = &lanes {
+                    advisor::estimate_lanes(&mut draft.enemies, &l.rates);
+                }
+            }
 
             // If our hovered/intended champion got banned, drop the pick so the
             // stale build is cleared and pick recommendations come back. You can
@@ -847,6 +934,8 @@ async fn poll_loop(
                 for e in &draft.enemies { e.champion_id.hash(&mut hasher); }
                 for b in &draft.ally_bans { b.hash(&mut hasher); }
                 for b in &draft.enemy_bans { b.hash(&mut hasher); }
+                // Changes once when the lane data loads.
+                lanes.as_ref().map(|l| l.position).hash(&mut hasher);
                 hasher.finish()
             };
 
@@ -997,39 +1086,28 @@ async fn poll_loop(
                     .unwrap_or_default();
                 let opgg_pos = map_position(&my_pos);
 
-                // Only recommend until we've locked in our pick (a hovered champion
-                // still counts as "not decided") and not ARAM.
-                if !champion_locked && !opgg_pos.is_empty() && !is_aram {
-                    let enemies_with_pos: Vec<(i64, String)> = draft.enemies.iter()
-                        .filter(|e| e.champion_id > 0)
-                        .map(|e| (e.champion_id, map_position(&e.position).to_string()))
-                        .collect();
-                    let ally_ids: Vec<i64> = draft.allies.iter()
-                        .filter(|a| !a.is_local)
-                        .map(|a| a.champion_id)
-                        .filter(|&id| id > 0)
-                        .collect();
-
-                    let all_bans: Vec<i64> = draft.ally_bans.iter().chain(draft.enemy_bans.iter()).copied().collect();
-                    let (comfort_map, ban_suggestion_ids): (std::collections::HashMap<i64, i32>, Vec<i64>) = {
-                        let s = state.lock().await;
-                        let cm = s.comfort_picks.iter()
-                            .map(|c| (c.champion_id, c.games_played))
-                            .collect();
-                        let bs = s.ban_suggestions.iter().map(|b| b.champion_id).collect();
-                        (cm, bs)
-                    };
-                    match opgg::recommend_picks(
-                        &region, opgg_pos, &enemies_with_pos, &all_bans, &ally_ids,
-                        &comfort_map, &ban_suggestion_ids,
-                    ).await {
-                        Ok(recs) => {
-                            let mut s = state.lock().await;
-                            s.recommendations = recs;
-                            let _ = app_handle.emit("app-state-changed", s.clone());
+                // Advise until the pick is locked in (hovering is not deciding).
+                if let (false, false, Some(l)) = (champion_locked, is_aram, &lanes) {
+                    if mastery.is_empty() {
+                        match lcu::get_mastery(&creds).await {
+                            Ok(m) => mastery = m,
+                            Err(e) => log::warn!("No mastery data: {}", e),
                         }
-                        Err(e) => log::warn!("Failed to get recommendations: {}", e),
                     }
+                    if pickable.is_empty() {
+                        match lcu::get_pickable_champions(&creds).await {
+                            Ok(p) => pickable = p,
+                            Err(e) => log::warn!("No list of pickable champions: {}", e),
+                        }
+                    }
+                    let advice = pick_advice(&state, &draft, &region, l.position, &l.champions, &mastery, &pickable).await;
+                    let mut s = state.lock().await;
+                    // One number per matchup on screen: the build header reads this.
+                    if let (Some(me), Some(them)) = (&advice.current, advice.opponent) {
+                        s.counters.insert(them.to_string(), me.win_rate);
+                    }
+                    s.advice = Some(advice);
+                    let _ = app_handle.emit("app-state-changed", s.clone());
                 }
 
                 // Fetch counters for visible enemies (even before we pick)
@@ -1149,7 +1227,7 @@ async fn poll_loop(
                         s.matchup = None;
                         s.counters.clear();
                         s.draft = None;
-                        s.recommendations = vec![];
+                        s.advice = None;
                         last_champion_id = 0;
                         last_draft_hash = 0;
                         let _ = app_handle.emit("app-state-changed", s.clone());
@@ -1170,6 +1248,9 @@ async fn poll_loop(
                     (Err(e), _) => log::debug!("Live client poll: {}", e),
                     _ => {}
                 }
+                // Opened after champion select: there is no build to carry over.
+                let pick = if s.live_game.as_ref().is_some_and(|lg| lg.recommended_build.is_none()) { my_pick(&s) } else { None };
+                let region = s.region.clone();
                 // The roster is fetched once, at GameStart, and the LCU
                 // session sometimes lists a team short then (an enemy top
                 // laner went missing for a whole game). Re-fetch while the
@@ -1180,6 +1261,21 @@ async fn poll_loop(
                     have < roster.max(2 * lg.allies.len().max(lg.enemies.len()))
                 });
                 drop(s);
+                if let Some((champion_id, lane)) = pick.filter(|_| build_tried.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(30))) {
+                    build_tried = Some(std::time::Instant::now());
+                    match opgg::fetch_champion_data(&region, champion_id, lane).await {
+                        Ok(data) => {
+                            let mut s = state.lock().await;
+                            if let Some(lg) = s.live_game.as_mut() {
+                                lg.recommended_build = Some(data.build);
+                                lg.recommended_alternatives = Some(data.alternatives);
+                                log::info!("Build for the running game: {} {}", champion_id, lane);
+                            }
+                            let _ = app_handle.emit("app-state-changed", s.clone());
+                        }
+                        Err(e) => log::warn!("No build for the running game: {}", e),
+                    }
+                }
                 let due = last_roster_refetch.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(15));
                 if short && due && roster_refetches < 8 {
                     roster_refetches += 1;
@@ -1297,7 +1393,7 @@ async fn poll_loop(
                 s.matchup = None;
                 s.counters.clear();
                         s.draft = None;
-                        s.recommendations = vec![];
+                        s.advice = None;
                         last_champion_id = 0;
                         last_draft_hash = 0;
                         let _ = app_handle.emit("app-state-changed", s.clone());
@@ -1347,7 +1443,7 @@ async fn poll_loop(
                 s.matchup = None;
                 s.counters.clear();
                 s.draft = None;
-                s.recommendations = vec![];
+                s.advice = None;
                 s.post_game = None;
                 // Keep live_game until post-game has consumed snapshots
                 if s.live_game.as_ref().and_then(|lg| lg.live_data.as_ref()).map(|ld| ld.snapshots.is_empty()).unwrap_or(true) {
@@ -1522,6 +1618,20 @@ async fn set_close_to_tray(
     tray::set_keep(enabled);
     let mut s = state.lock().await;
     s.close_to_tray = enabled;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    Ok(())
+}
+
+/// Whether CS and gold per minute stay on screen during the game.
+#[tauri::command]
+async fn set_live_stats(
+    enabled: bool,
+    state: tauri::State<'_, SharedState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    let mut s = state.lock().await;
+    s.live_stats = enabled;
     let _ = app_handle.emit("app-state-changed", s.clone());
     save_config(&app_handle, &s);
     Ok(())
@@ -1921,9 +2031,7 @@ async fn set_overlay_position(
 ) -> Result<(), String> {
     state.lock().await.overlay_position = position.clone();
     if position == "off" {
-        if let Some(window) = app_handle.get_webview_window("overlay") {
-            let _ = window.hide();
-        }
+        show_overlay(&app_handle, false);
         return Ok(());
     }
     if let Some(window) = app_handle.get_webview_window("overlay") {
@@ -1946,8 +2054,8 @@ async fn fit_overlay(
     let max_h = window.current_monitor().ok().flatten()
         .map(|m| m.size().height as f64 / scale - 20.0)
         .unwrap_or(1040.0);
-    let h = height.clamp(120.0, max_h.max(120.0)).ceil();
-    let w = width.unwrap_or(OVERLAY_WIDTH).clamp(200.0, 720.0).ceil();
+    let h = height.clamp(24.0, max_h.max(120.0)).ceil();
+    let w = width.unwrap_or(OVERLAY_WIDTH).clamp(80.0, 720.0).ceil();
     let (cur_w, cur_h) = window.inner_size()
         .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
         .unwrap_or((0.0, 0.0));
@@ -1963,65 +2071,96 @@ async fn fit_overlay(
     Ok(())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-/// Monitors TAB key and shows/hides the overlay window during in-game.
+fn show_overlay(app_handle: &tauri::AppHandle, visible: bool) {
+    let Some(window) = app_handle.get_webview_window("overlay") else { return };
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        overlay_windows::set_visible(hwnd, visible);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = if visible { window.show() } else { window.hide() };
+}
+
+/// Whether the game is in front, so what stays on screen leaves with it.
+/// True when that cannot be told.
+async fn game_in_front() -> bool {
+    #[cfg(target_os = "windows")]
+    return overlay_windows::game_in_front();
+    #[cfg(target_os = "macos")]
+    {
+        let ask = tokio::process::Command::new("sh")
+            .args(["-c", "lsappinfo info -only name \"$(lsappinfo front)\""])
+            .output();
+        let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(1), ask).await else { return true };
+        let name = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        return !name.contains('=') || name.contains("league");
+    }
+    #[allow(unreachable_code)]
+    true
+}
+
+/// Shows the overlay in game: all of it while TAB is held, otherwise only CS
+/// and gold per minute (`live_stats`).
 async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
     use device_query::{DeviceQuery, DeviceState, Keycode};
 
-    // Try to initialize keyboard listener — may fail without accessibility permission
+    // Fails without Accessibility permission on macOS. What does not need
+    // the keyboard still works then.
     let device_state = match std::panic::catch_unwind(DeviceState::new) {
-        Ok(ds) => ds,
+        Ok(ds) => {
+            log::info!("Overlay keyboard listener active");
+            Some(ds)
+        }
         Err(_) => {
-            log::warn!("Overlay disabled: could not access keyboard. On macOS, grant Accessibility permission in System Settings > Privacy & Security > Accessibility, then restart the app.");
-            return; // Exit overlay loop — overlay won't work without keyboard access
+            log::warn!("TAB overlay disabled: could not access keyboard. On macOS, grant Accessibility permission in System Settings > Privacy & Security > Accessibility, then restart the app.");
+            None
         }
     };
-    log::info!("Overlay keyboard listener active");
-    let mut was_visible = false;
+    if let Some(window) = app_handle.get_webview_window("overlay") {
+        let _ = window.set_ignore_cursor_events(true);
+    }
+    // What is on screen: nothing, or the overlay in full or not.
+    let mut shown: Option<bool> = None;
+    let mut told = std::time::Instant::now();
+    let mut front = true;
+    let mut front_checked: Option<std::time::Instant> = None;
+    let front_every = std::time::Duration::from_millis(if cfg!(target_os = "macos") { 2000 } else { 250 });
 
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-        let (is_in_game, overlay_off) = {
+        let (on, stats) = {
             let s = state.lock().await;
-            (s.status == ConnectionStatus::InGame, s.overlay_position == "off")
+            let playing = s.live_game.as_ref().is_some_and(|g| g.live_data.is_some());
+            (s.status == ConnectionStatus::InGame && s.overlay_position != "off", s.live_stats && playing)
+        };
+        if on && (stats || cfg!(target_os = "windows")) && front_checked.is_none_or(|t| t.elapsed() >= front_every) {
+            front = game_in_front().await;
+            front_checked = Some(std::time::Instant::now());
+        }
+        let tab = on && device_state.as_ref().is_some_and(|d| d.get_keys().contains(&Keycode::Tab));
+        let want = if !on {
+            None
+        } else if tab && (front || !cfg!(target_os = "windows")) {
+            Some(true)
+        } else if stats && front {
+            Some(false)
+        } else {
+            None
         };
 
-        if overlay_off {
-            if was_visible {
-                if let Some(window) = app_handle.get_webview_window("overlay") {
-                    let _ = window.hide();
-                }
-                was_visible = false;
+        // Tell the window which of the two to draw before it appears, and now
+        // and then again in case it was not listening yet.
+        if let Some(full) = want {
+            if want != shown || told.elapsed() >= std::time::Duration::from_secs(1) {
+                told = std::time::Instant::now();
+                let _ = app_handle.emit("overlay-full", full);
             }
-            continue;
         }
-
-        if !is_in_game {
-            if was_visible {
-                if let Some(window) = app_handle.get_webview_window("overlay") {
-                    let _ = window.hide();
-                }
-                was_visible = false;
-            }
-            continue;
+        if want.is_some() != shown.is_some() {
+            show_overlay(&app_handle, want.is_some());
         }
-
-        let keys = device_state.get_keys();
-        let tab_pressed = keys.contains(&Keycode::Tab);
-
-        if tab_pressed && !was_visible {
-            if let Some(window) = app_handle.get_webview_window("overlay") {
-                let _ = window.show();
-                let _ = window.set_ignore_cursor_events(true);
-            }
-            was_visible = true;
-        } else if !tab_pressed && was_visible {
-            if let Some(window) = app_handle.get_webview_window("overlay") {
-                let _ = window.hide();
-            }
-            was_visible = false;
-        }
+        shown = want;
     }
 }
 
@@ -2065,6 +2204,7 @@ fn init_logging() {
     builder.init();
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_logging();
     log::info!(
@@ -2127,6 +2267,7 @@ pub fn run() {
             set_tts_enabled,
             set_match_found_notify,
             set_close_to_tray,
+            set_live_stats,
             set_flash_key,
             set_game_goal,
             speak,
@@ -2176,6 +2317,7 @@ pub fn run() {
                 s.record_games = cfg.record_games;
                 s.match_found_notify = cfg.match_found_notify;
                 s.close_to_tray = cfg.close_to_tray;
+                s.live_stats = cfg.live_stats;
                 #[cfg(target_os = "windows")]
                 {
                     tray::set_keep(cfg.close_to_tray);
