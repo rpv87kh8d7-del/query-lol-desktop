@@ -8,7 +8,7 @@ async function init() {
   const { default: Component } = await import("./App");
 
   // Force overlay detection via a global flag before rendering
-  (window as any).__QUERYLOL_OVERLAY__ = label === "overlay";
+  (window as any).__FOGCHAMP_OVERLAY__ = label === "overlay";
   // The overlay window is transparent; without this the app's opaque page
   // background fills all of it and hides the game around the cards.
   if (label === "overlay") document.documentElement.classList.add("is-overlay");

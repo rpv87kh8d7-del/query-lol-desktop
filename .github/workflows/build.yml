@@ -101,7 +101,7 @@ jobs:
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v6
         with:
-          name: QueryLoL-${{ matrix.platform == 'windows-latest' && 'windows' || 'macos' }}
+          name: FogChamp-${{ matrix.platform == 'windows-latest' && 'windows' || 'macos' }}
           path: |
             src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
             src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg

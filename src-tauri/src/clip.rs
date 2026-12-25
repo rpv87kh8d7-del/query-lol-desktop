@@ -1026,7 +1026,7 @@ mod tests {
 
     #[test]
     fn a_damaged_recording_is_left_alone() {
-        let f = std::env::temp_dir().join(format!("querylol-defrag-{}.mp4", std::process::id()));
+        let f = std::env::temp_dir().join(format!("fogchamp-defrag-{}.mp4", std::process::id()));
         // What a recording holds when nothing was written after the header.
         let mut b = Vec::new();
         put_box(&mut b, b"ftyp", b"isom\0\0\x02\0");
@@ -1053,7 +1053,7 @@ mod tests {
 
     #[test]
     fn unique_path_counts_up() {
-        let dir = std::env::temp_dir().join(format!("querylol-clip-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fogchamp-clip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = unique_path(&dir, "clip");
         std::fs::write(&a, b"x").unwrap();

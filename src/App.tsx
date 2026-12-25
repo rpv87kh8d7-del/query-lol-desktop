@@ -12,7 +12,8 @@ import { useRecordings, RecordingCard, RecordingPlayer, RecordingsLibrary, Recor
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import "./App.css";
 import "./champ-select.css";
-import logoUrl from "./assets/logo.png";
+import logoUrl from "../src-tauri/icons/logo.svg";
+import smallLogoUrl from "../src-tauri/icons/logo-small.svg";
 import { benchmark, isTier, MEASURED, TIERS, type Tier } from "./benchmarks";
 import { normalizeRoleKey, scorePostGame, PG_CAT_ORDER, type PgCat, type PlayerScore, type RoleKey } from "./postgameScore";
 
@@ -2228,7 +2229,7 @@ function SettingsMenu({ state }: { state: AppState }) {
         <div className="settings-panel" role="dialog" aria-label="Settings">
           <div className="settings-group">
             <h4 className="q-label">Queue and champion select</h4>
-            <Toggle label="Match found notification" hint="While QueryLoL is in the background"
+            <Toggle label="Match found notification" hint="While FogChamp is in the background"
               checked={state.match_found_notify} onChange={() => set("set_match_found_notify", { enabled: !state.match_found_notify })} />
             <Toggle label="Auto-apply build" hint="Runes, spells and items when you lock in"
               checked={state.auto_apply} onChange={() => set("set_auto_apply", { enabled: !state.auto_apply })} />
@@ -2350,7 +2351,7 @@ function SettingsMenu({ state }: { state: AppState }) {
             </div>
           </div>
           <div className="settings-group settings-version" title={BUILD_LABEL_TITLE}>
-            <span>QueryLoL {__BUILD_INFO__.version}</span>
+            <span>FogChamp {__BUILD_INFO__.version}</span>
             <span className="settings-row-hint">{BUILD_LABEL}</span>
           </div>
         </div>
@@ -2516,8 +2517,8 @@ function App() {
       {/* Header */}
       <header className="header" data-tauri-drag-region>
         <div className="header-left" data-tauri-drag-region>
-          <img className="logo" src={logoUrl} alt="" width={28} height={28} draggable={false} />
-          <span className="app-title">QueryLoL</span>
+          <img className="logo" src={smallLogoUrl} alt="" width={28} height={28} draggable={false} />
+          <span className="app-title">FogChamp</span>
           {inLobby && state.match_history.length > 0 && (
             <div className="home-tabs">
               <Segmented label="Page" value={page} onChange={setPage}
@@ -2551,8 +2552,8 @@ function App() {
       {!isConnected && !offline && (
         <section className="section-connect">
           <div className="connect-card">
-            <div className="hero-logo">Q</div>
-            <h1 className="hero-title">QueryLoL</h1>
+            <img className="hero-logo" src={logoUrl} alt="" width={80} height={80} draggable={false} />
+            <h1 className="hero-title">FogChamp</h1>
             <p className="hero-subtitle">Auto-builds &middot; Counters &middot; Pick recommendations</p>
 
             <div className="scanning-indicator">
@@ -3151,7 +3152,7 @@ const POOL_GROUPS: { verdict: Exclude<PoolVerdict, null>; title: string; hint: (
 ];
 
 /** Writes item sets for your most played champions on the role ahead of time
- *  (fork), so they are in the client even when QueryLoL is not running. */
+ *  (fork), so they are in the client even when FogChamp is not running. */
 function PoolItemSetsButton({ role, champs }: { role: RoleKey; champs: number[] }) {
   const [status, setStatus] = useState<{ kind: "idle" | "busy" | "done" | "error"; text?: string }>({ kind: "idle" });
   if (champs.length === 0) return null;
@@ -6771,7 +6772,7 @@ function LiveStats({ game, show, goal, rootRef, style }: {
 
 // Router: main app or overlay based on window label (set in main.tsx)
 function AppRouter() {
-  const isOverlay = (window as any).__QUERYLOL_OVERLAY__ === true;
+  const isOverlay = (window as any).__FOGCHAMP_OVERLAY__ === true;
   return isOverlay ? <OverlayApp /> : <App />;
 }
 

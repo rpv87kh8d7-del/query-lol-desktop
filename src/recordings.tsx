@@ -728,7 +728,7 @@ export function RecordingsLibrary({ recordings, recordingOn, permission, status,
         <div className="rec-alert" role="status">
           <div>
             <div className="rec-alert-title">Screen Recording permission needed</div>
-            <div className="rec-alert-text">Allow QueryLoL in System Settings → Privacy &amp; Security → Screen Recording, then restart QueryLoL.</div>
+            <div className="rec-alert-text">Allow FogChamp in System Settings → Privacy &amp; Security → Screen Recording, then restart FogChamp.</div>
           </div>
           <button className="rec-btn rec-btn-quiet" onClick={() => invoke("open_screen_recording_settings").catch(() => {})}>Open System Settings</button>
         </div>

@@ -4,6 +4,7 @@ mod config;
 mod launch;
 mod lcu;
 mod matchups;
+mod migrate;
 mod mistakes;
 mod models;
 mod opgg;
@@ -280,7 +281,7 @@ fn emit_live(app: &tauri::AppHandle, live: &models::LiveGameState, main_open: bo
     });
 }
 
-/// Whether the QueryLoL main window has keyboard focus. A notification is
+/// Whether the FogChamp main window has keyboard focus. A notification is
 /// pointless when the user is already looking at the app.
 fn main_window_focused(app: &tauri::AppHandle) -> bool {
     app.get_webview_window("main")
@@ -484,7 +485,7 @@ async fn export_clip(
         .take(60)
         .collect();
     let name = name.trim().trim_start_matches('.');
-    let stem = if name.is_empty() { "QueryLoL clip".to_string() } else { format!("QueryLoL {name}") };
+    let stem = if name.is_empty() { "FogChamp clip".to_string() } else { format!("FogChamp {name}") };
     tokio::task::spawn_blocking(move || {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let started = std::time::Instant::now();
@@ -699,7 +700,7 @@ async fn refresh_matchup(
     }
 }
 
-/// "QL: Ahri", or "QL: Ahri vs Sylas" when the runes were adjusted to the
+/// "Fog: Ahri", or "Fog: Ahri vs Sylas" when the runes were adjusted to the
 /// lane opponent. Names come from the client's game data.
 async fn rune_page_name(creds: &models::LcuCredentials, champion_id: Option<i64>, adjusted_vs: Option<i64>) -> String {
     let champion = match champion_id {
@@ -905,7 +906,7 @@ async fn poll_loop(
                 ready_check_notified = true;
                 let enabled = state.lock().await.match_found_notify;
                 if enabled && !main_window_focused(&app_handle) {
-                    notify(&app_handle, "QueryLoL", "Match found — accept in the client");
+                    notify(&app_handle, "FogChamp", "Match found — accept in the client");
                 }
             }
             continue;
@@ -1022,7 +1023,7 @@ async fn poll_loop(
                     s.status = ConnectionStatus::ChampSelect;
                     s.viewing_past_match = false;
                     s.post_game = None;
-                    notify(&app_handle, "QueryLoL", "Champion Select has started!");
+                    notify(&app_handle, "FogChamp", "Champion Select has started!");
                 }
                 s.draft = Some(draft.clone());
                 s.ban_phase_active = ban_active;
@@ -2078,7 +2079,7 @@ struct PoolChampion {
 }
 
 /// Write item sets for several champions ahead of time (the lobby's champion
-/// pool), so they are there even when QueryLoL is not running in champ select.
+/// pool), so they are there even when FogChamp is not running in champ select.
 /// One OP.GG request per champion, then a single item set write.
 #[tauri::command]
 async fn write_pool_item_sets(
@@ -2303,10 +2304,11 @@ async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
     }
 }
 
-/// Where release builds write their log: the app's data folder, e.g.
-/// %APPDATA%\ia.ixen.query-lol-desktop\logs on Windows. A release build has
-/// no console, so without this every log line was lost.
-fn log_dir() -> Option<std::path::PathBuf> {
+/// The app's data folder, before Tauri is there to ask: %APPDATA%\app.fogchamp.desktop
+/// on Windows. Must match `identifier` in tauri.conf.json.
+const DATA_FOLDER: &str = "app.fogchamp.desktop";
+
+fn data_dir() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
@@ -2316,16 +2318,22 @@ fn log_dir() -> Option<std::path::PathBuf> {
         std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
     };
-    Some(base?.join("ia.ixen.query-lol-desktop").join("logs"))
+    Some(base?.join(DATA_FOLDER))
 }
 
-/// Opens querylol.log for appending; past 5 MB it is moved to querylol.old.log.
+/// Where release builds write their log. A release build has no console, so
+/// without this every log line was lost.
+fn log_dir() -> Option<std::path::PathBuf> {
+    Some(data_dir()?.join("logs"))
+}
+
+/// Opens fogchamp.log for appending; past 5 MB it is moved to fogchamp.old.log.
 fn log_file() -> Option<std::fs::File> {
     let dir = log_dir()?;
     std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("querylol.log");
+    let path = dir.join("fogchamp.log");
     if std::fs::metadata(&path).map(|m| m.len() > 5_000_000).unwrap_or(false) {
-        let _ = std::fs::rename(&path, dir.join("querylol.old.log"));
+        let _ = std::fs::rename(&path, dir.join("fogchamp.old.log"));
     }
     std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
 }
@@ -2333,7 +2341,7 @@ fn log_file() -> Option<std::fs::File> {
 /// Info and up from the app, warnings and up from libraries. `RUST_LOG`
 /// still overrides it. Debug builds log to the console as before.
 fn init_logging() {
-    let env = env_logger::Env::default().default_filter_or("warn,query_lol_desktop_lib=info");
+    let env = env_logger::Env::default().default_filter_or("warn,fogchamp_lib=info");
     let mut builder = env_logger::Builder::from_env(env);
     if !cfg!(debug_assertions) {
         if let Some(file) = log_file() {
@@ -2345,13 +2353,19 @@ fn init_logging() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before the log, which creates the new folder.
+    let moved = data_dir().map(|d| migrate::from_querylol(&d));
     init_logging();
     log::info!(
-        "QueryLoL {} (build {}, {})",
+        "FogChamp {} (build {}, {})",
         env!("CARGO_PKG_VERSION"),
         option_env!("GITHUB_RUN_NUMBER").unwrap_or("local"),
         option_env!("GITHUB_SHA").map(|s| &s[..s.len().min(7)]).unwrap_or("-"),
     );
+
+    if let Some(Some(result)) = moved {
+        log::info!("Settings and recordings from QueryLoL: {result}");
+    }
 
     let state: SharedState = Arc::new(Mutex::new(AppState::default()));
 
@@ -2372,7 +2386,7 @@ pub fn run() {
             if !cfg.tray_hint_shown {
                 cfg.tray_hint_shown = true;
                 config::save(app, &cfg);
-                notify(app, "QueryLoL is still running", "Click its icon near the clock to open it, or right-click to quit.");
+                notify(app, "FogChamp is still running", "Click its icon near the clock to open it, or right-click to quit.");
             }
         });
     });

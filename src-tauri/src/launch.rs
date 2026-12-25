@@ -52,7 +52,7 @@ fn riot_client() -> Option<PathBuf> {
 }
 
 pub fn league() -> Result<(), String> {
-    let client = riot_client().ok_or("Could not find the Riot Client. Start League yourself; QueryLoL connects on its own.")?;
+    let client = riot_client().ok_or("Could not find the Riot Client. Start League yourself; FogChamp connects on its own.")?;
     log::info!("Starting League with {}", client.display());
     let mut child = std::process::Command::new(&client)
         .args(["--launch-product=league_of_legends", "--launch-patchline=live"])

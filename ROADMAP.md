@@ -1,4 +1,4 @@
-# QueryLoL Roadmap
+# FogChamp Roadmap
 
 Living document tracking proposed features and improvements. Items aren't ordered by priority within each section — see "Suggested implementation order" at the bottom for that.
 

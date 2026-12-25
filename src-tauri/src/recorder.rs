@@ -386,7 +386,7 @@ mod imp {
             for w in list_windows().unwrap().iter().filter(|w| w.on_screen) {
                 println!("{} - {} ({}x{})", w.app_name, w.title, w.width, w.height);
             }
-            let path = std::env::temp_dir().join("querylol-recorder-test.mp4");
+            let path = std::env::temp_dir().join("fogchamp-recorder-test.mp4");
             let rec = Recorder::start(&query, &path, false).unwrap();
             // RECORD_ABORT_AFTER=N: die without stopping, to check that the
             // fragmented file survives a crash.
@@ -1244,7 +1244,7 @@ mod tests {
 
     #[test]
     fn prune_keeps_recent_and_kept() {
-        let dir = std::env::temp_dir().join(format!("querylol-prune-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fogchamp-prune-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // 0 is the oldest; 1 is kept by the user.
@@ -1281,7 +1281,7 @@ mod tests {
 
     #[test]
     fn discarded_videos_are_deleted_at_startup() {
-        let dir = std::env::temp_dir().join(format!("querylol-discard-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fogchamp-discard-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for f in ["game-1.mp4", "game-1.discard"] { std::fs::write(dir.join(f), b"x").unwrap(); }
@@ -1292,7 +1292,7 @@ mod tests {
 
     #[test]
     fn the_real_gold_curve_replaces_the_live_one() {
-        let dir = std::env::temp_dir().join(format!("querylol-gold-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fogchamp-gold-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("42.mp4"), b"x").unwrap();
@@ -1308,7 +1308,7 @@ mod tests {
 
     #[test]
     fn recover_orphans_marks_interrupted() {
-        let dir = std::env::temp_dir().join(format!("querylol-orphans-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fogchamp-orphans-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // RECORD_ORPHAN_SAMPLE: a real (e.g. crashed) mp4, to check the duration too.

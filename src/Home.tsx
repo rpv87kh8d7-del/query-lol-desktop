@@ -202,7 +202,7 @@ function HabitCard({ tracked, recordings, goal, outcomes, history, tier, onRevie
  *  so the scoreboards are fetched from the client, once per game. Kept for when
  *  the client is not running. */
 /** Keyed by game and rank: the ranking uses the norms of the player's rank. */
-const PLACES = "querylol.places.v3";
+const PLACES = "fogchamp.places.v3";
 const places = new Map<string, string>((() => {
   try { return JSON.parse(localStorage.getItem(PLACES) ?? "[]") as [string, string][]; } catch { return []; }
 })());

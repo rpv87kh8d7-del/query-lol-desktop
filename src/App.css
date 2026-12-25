@@ -106,7 +106,7 @@
 }
 /* Clears the macOS traffic lights (overlay title bar). */
 .header-left { display: flex; align-items: center; gap: 10px; padding-left: 64px; }
-/* The app icon itself (rendered from src-tauri/icons/QueryLoL.icon). */
+/* The app icon itself, src-tauri/icons/logo-small.svg. */
 .logo { width: 28px; height: 28px; display: block; pointer-events: none; }
 .app-title { font-size: 16px; font-weight: 700; letter-spacing: -.2px; }
 .header-phase {
@@ -171,14 +171,7 @@
 .section-connect { flex: 1; display: flex; align-items: center; justify-content: center; }
 .connect-card { text-align: center; padding: 40px; max-width: 440px; }
 
-.hero-logo {
-  width: 80px; height: 80px; border-radius: 20px;
-  background: linear-gradient(135deg, var(--accent-gold), var(--accent-gold-dim));
-  display: flex; align-items: center; justify-content: center;
-  font-weight: 900; font-size: 36px; color: #0a0e13;
-  margin: 0 auto 20px;
-  box-shadow: 0 0 40px rgba(200, 155, 60, 0.2), 0 0 80px rgba(200, 155, 60, 0.08);
-}
+.hero-logo { width: 80px; height: 80px; margin: 0 auto 20px; display: block; }
 
 .hero-title {
   font-size: 28px; font-weight: 800; color: var(--text-primary);
@@ -1602,7 +1595,6 @@
 
 /* Connection screen and waiting states */
 .connect-card { max-width: 460px; }
-.hero-logo { background: var(--accent-gold); border-radius: 22px; }
 .hero-title { font-size: 32px; font-weight: 700; letter-spacing: -.5px; }
 .hero-subtitle { font-size: 14px; color: var(--text-secondary); }
 .scanning-text { font-size: 13px; color: var(--text-secondary); }

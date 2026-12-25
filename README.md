@@ -1,21 +1,23 @@
-# QueryLoL Desktop
+<img src="src-tauri/icons/icon.png" width="96" alt="FogChamp logo">
 
-> **Fork** of [ishtartec/query-lol-desktop](https://github.com/ishtartec/query-lol-desktop) (forked from v0.28.0). The changes are listed first; the rest of this README describes the app as a whole.
+# FogChamp
+
+> **Fork** of [ishtartec/query-lol-desktop](https://github.com/ishtartec/query-lol-desktop) (QueryLoL, forked from v0.28.0; MIT). Called FogChamp since 0.29.0. The changes are listed first; the rest of this README describes the app as a whole.
 
 ## Changes in this fork
 
-Current version: **0.28.27**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.29.0**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
 1. **New post-game summary.** Your game at a glance (loadout, key stats, overall score 0-100), four score cards against your lane opponent (Combat, Farming & objectives, Vision, Survival), a scoreboard with icons and items, stats by game phase, and highlights.
 2. **Ranking 1st-10th with one MVP.** Each player is scored against what is normal for their role, then placed among all ten. Category scores, overall score, ranking and MVP come from [one model](src/postgameScore.ts). 50 is the middle of the lobby; a win adds 5.
-3. **Better item sets.** One set per champion, named with the skill order (`QL: Ahri · Q > E > W · Q-E-W`). Blocks: starter, boots, core, items against this enemy team, up to two alternative cores, situational items and consumables, with win and pick rates for the builds. One button writes sets for your 8 most played champions.
+3. **Better item sets.** One set per champion, named with the skill order (`Ahri (FogChamp) · Q > E > W · Q-E-W`). Blocks: starter, boots, core, items against this enemy team, up to two alternative cores, situational items and consumables, with win and pick rates for the builds. One button writes sets for your 8 most played champions.
 4. **Recording that survives an encoder failure (Windows).** If the graphics card's encoder stops responding, recording starts over on the processor (720p, 30 fps) in the same game, and later games start there. Past 5 minutes the video is kept instead. You can pick the encoder in Settings.
 5. **Matchup tips.** Range, key cooldowns, crowd control and what to buy against your lane opponent, in champ select.
 6. **More on the TAB overlay.** Skill order, your matchup note and goal progress. Adjustable size and background.
 7. **Voice cue settings.** Volume and a test button for the objective cues.
-8. **Smaller additions.** Rune pages named `QL: Ahri vs Sylas`, a button to reapply the build in champ select, version and build number in Settings, and a log file (`%APPDATA%\ia.ixen.query-lol-desktop\logs\querylol.log`).
+8. **Smaller additions.** Rune pages named `Fog: Ahri vs Sylas`, a button to reapply the build in champ select, version and build number in Settings, and a log file (`%APPDATA%\app.fogchamp.desktop\logs\fogchamp.log`).
 9. **Pick advisor.** Suggests champions from the lane matchup, your mastery and what the team lacks, and says when a champion you know does better than the one you hover. Adapted from [victorcarmo2003's fork](https://github.com/victorcarmo2003/query-lol-desktop) (MIT).
 10. **Small stats box.** Your own numbers on screen during the game, without TAB: CS and gold per minute, KDA, kill participation, vision or your goal. Pick which, and where.
 11. **New home screen.** One goal for the next game, which champions to play, your most common mistake and your last games. It shows the last player's games when the client is not running, with a button to start League. The rest is under Games and Progress.
@@ -47,6 +49,7 @@ Current version: **0.28.27**. The largest changes come first; see [Version histo
 
 | Version | Changes |
 |---|---|
+| **0.29.0** | New name and logo: FogChamp. Settings, notes and recordings are moved over at the first start; item sets are named `Ahri (FogChamp) · …`, rune pages `Fog: Ahri` |
 | **0.28.27** | LP won or lost at the top of the post-game screen; match history and LP are updated after pressing Back early |
 | **0.28.26** | Copy for Claude: marks deaths in the last 30 seconds, and points out more cases where gold and CS do not match |
 | **0.28.25** | Past matches: each role once per team, where the client could list two tops and no bot; old placements are worked out again |
@@ -82,46 +85,6 @@ A desktop companion app for League of Legends that auto-configures optimal build
 
 Built with **Tauri** (Rust) + **React** (TypeScript). Lightweight (about 4 MB to download on Windows), no Overwolf, no Electron. Optionally records your games and lets you jump straight to every kill, death and objective.
 
-**🌐 Website:** https://ishtartec.github.io/query-lol-desktop/ · **⬇️ [Download latest release](https://github.com/ishtartec/query-lol-desktop/releases/latest)**
-
----
-
-## Screenshots
-
-### Champion Select — Everything on One Screen
-Auto-applied runes, spells, skills and items the moment you pick, in one build card with the alternatives as chips. Your team's column shows a lane verdict per ally and your comp's strengths; the enemy's shows their damage split, situational items and ward timings.
-
-![Champion select: build card, lane plan, your comp, enemy threats and vision](docs/screenshots/champ-select-build.png)
-
-### Level-by-Level Plan
-The matchup phases over an 18-level grid vs your lane opponent — per-level advantage from power curves, spike bonuses and ult strength, one action per level, and the details on hover.
-
-![Level-by-level plan timeline](docs/screenshots/level-plan.png)
-
-### Live Game
-Real-time recommended build, gold diff, and a full scoreboard with player ranks, OTP and win-streak labels.
-
-![Live game scoreboard and recommended build](docs/screenshots/live-game.png)
-
-### Post-Game Analysis
-The recording of the game you just played, ready to watch from your best moment, above the full scoreboard for both teams — damage, KP, CS, vision and gold per player, with the best in each team marked in gold, plus MVP and multikill badges.
-
-![Post-game recording card and scoreboard for both teams](docs/screenshots/post-game.png)
-
-Below it: the gold-advantage curve with the win probability and every kill and death, what your damage ran into (here 72% physical into 136 average armor, 58% of it absorbed), and a role-adjusted performance breakdown (vs Gold BOTTOM) across KDA, CS/min, gold/min, vision/min, damage share and kill participation.
-
-![Gold advantage, damage profile and role-adjusted performance](docs/screenshots/post-game-analysis.png)
-
-### Game Recording & Review
-Every game recorded in the background. The review player puts your kills, deaths, assists and objectives on a timeline over the gold-lead curve, so one click takes you 8 seconds before any of them.
-
-![Recording review player with key moments over the gold-lead curve](docs/screenshots/recording-player.png)
-
-### Home Dashboard
-Today's recap, your champion pool per role (core, practice, consider dropping), LP progress, role-aware areas to improve (benchmarked against your rank and detected position), your recordings library and recent match history.
-
-![Home dashboard with role-aware improvement panel and LP progress](docs/screenshots/home-dashboard.png)
-
 ---
 
 ## Features
@@ -137,10 +100,10 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Fetches optimal builds from OP.GG the moment you pick a champion
 - **Auto-apply runes** — writes a full rune page (primary tree, secondary tree, stat shards)
 - **Auto-apply summoner spells** — sets the recommended spell pair
-- **Rune page name** — the page is named after your champion (`QL: Ahri`), and `QL: Ahri vs Sylas` when its runes were adjusted to your lane opponent. Before writing it the app replaces its own earlier page, and only deletes one of yours when every page slot is full
-- **Auto-apply item sets** — writes one item set per champion, titled with the champion, the skill priority and the first three levels (e.g. `QL: Ahri · Q > E > W · Q-E-W`, so it shows in the in-game shop): starter items, boots (most played first), core build with win and pick rate, items vs the enemy team (once three enemies are picked), up to two alternative cores, situational items from the champion's own item pool, and consumables & wards. The set is ranked to show first in the shop. Your own item sets are kept: the app reads the account's sets first and only replaces its own set for that champion (recognised by the uid it gives its sets, not by title), and writes nothing if that read fails
+- **Rune page name** — the page is named after your champion (`Fog: Ahri`), and `Fog: Ahri vs Sylas` when its runes were adjusted to your lane opponent. Before writing it the app replaces its own earlier page, and only deletes one of yours when every page slot is full
+- **Auto-apply item sets** — writes one item set per champion, titled with the champion, the skill priority and the first three levels (e.g. `Ahri (FogChamp) · Q > E > W · Q-E-W`, so it shows in the in-game shop): starter items, boots (most played first), core build with win and pick rate, items vs the enemy team (once three enemies are picked), up to two alternative cores, situational items from the champion's own item pool, and consumables & wards. The set is ranked to show first in the shop. Your own item sets are kept: the app reads the account's sets first and only replaces its own set for that champion (recognised by the uid it gives its sets, not by title), and writes nothing if that read fails
 - **Alternative builds** — up to 3 options per category (runes, spells, items) with win rate and pick rate, switchable via tabs
-- **Matchup-adjusted build** — OP.GG's default build is an average over every game against every opponent. Once your lane opponent is known, QueryLoL also fetches the build filtered to that exact matchup and adjusts boots, starter, keystone and core items where players clearly build differently. Malphite into Sylas swaps Sunfire Aegis for Hollow Radiance (picked in 3% of all Malphite games but 73% against Sylas) and Plated Steelcaps for Mercury's Treads. A "vs" card lists each shift with both shares, and auto-apply re-applies the adjusted build. A change needs a shift of at least 10 points that is also well outside sampling noise, on matchups with 500+ games, because the matchup's most-played build often flips by chance. Top, jungle and mid only: across 48 measured matchups, bot-lane builds did not change with the lane opponent
+- **Matchup-adjusted build** — OP.GG's default build is an average over every game against every opponent. Once your lane opponent is known, FogChamp also fetches the build filtered to that exact matchup and adjusts boots, starter, keystone and core items where players clearly build differently. Malphite into Sylas swaps Sunfire Aegis for Hollow Radiance (picked in 3% of all Malphite games but 73% against Sylas) and Plated Steelcaps for Mercury's Treads. A "vs" card lists each shift with both shares, and auto-apply re-applies the adjusted build. A change needs a shift of at least 10 points that is also well outside sampling noise, on matchups with 500+ games, because the matchup's most-played build often flips by chance. Top, jungle and mid only: across 48 measured matchups, bot-lane builds did not change with the lane opponent
 - **Skill order** — color-coded priority (Q/W/E/R) plus the full level-by-level order for levels 1-15, with evolution badges on the levels where champions like Kha'Zix pick one
 - **Ability details** — hover any skill pip for that ability's in-game preview clip, name, description, and per-rank cooldown / cost / range
 - **Item & rune tooltips** — hover any icon to see name, description, and gold cost
@@ -232,7 +195,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 ### Settings (gear menu in the header)
 - Region selector
 - Auto-apply toggle
-- Match found notification toggle (native notification when the ready check pops while QueryLoL is in the background; you still accept in the client)
+- Match found notification toggle (native notification when the ready check pops while FogChamp is in the background; you still accept in the client)
 - Voice cues toggle (TTS audio alerts during the game)
 - Record games toggle (macOS and Windows)
 - Flash key (auto-detected from your recent games, or forced to D / F)
@@ -243,26 +206,19 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 
 ## Download & Install
 
-Pre-built binaries for **Windows** (.exe) and **macOS** (.dmg) are available from the [Releases](../../releases/latest) page.
+**Coming from QueryLoL?** Quit it, then start FogChamp: your settings, notes, LP history and recordings are moved over at the first start. After that you can uninstall QueryLoL. Don't run both at once.
 
 ### Windows
 
-1. Download the `.exe` installer from the latest release
-2. Run the installer — Windows SmartScreen will show a warning because the app is not code-signed yet
-3. Click **"More info"** → **"Run anyway"** to proceed with the installation
-4. Launch QueryLoL from the Start Menu or desktop shortcut
-5. Set League of Legends to **Borderless** display mode (Settings → Video) for the in-game overlay to work. Game recording also needs Borderless or Windowed
+1. Open the newest green run under [Actions](../../actions/workflows/build.yml) and download `FogChamp-windows` (you need to be signed in to GitHub)
+2. Unzip it and run the installer. Windows SmartScreen shows a warning because the app is not code-signed: click **"More info"** → **"Run anyway"**
+3. Set League of Legends to **Borderless** display mode (Settings → Video) for the in-game overlay to work. Game recording also needs Borderless or Windowed
 
-### macOS
+### macOS (Apple chip)
 
-1. Download the `.dmg` from the latest release
-2. Open the DMG and drag QueryLoL to Applications
-3. On first launch, macOS may block the app. If you see "app is damaged", open Terminal and run:
-   ```bash
-   xattr -cr /Applications/QueryLoL.app
-   ```
-4. Open QueryLoL from Applications
-5. To record games, turn on *Record games* and allow QueryLoL under System Settings → Privacy & Security → Screen Recording, then restart the app
+1. Download [`scripts/build-mac.sh`](scripts/build-mac.sh) and run `bash ~/Downloads/build-mac.sh` in Terminal. It builds the app from the newest code; everything it downloads stays in `~/FogChamp-build`
+2. Drag FogChamp from the window that opens into Applications
+3. Allow FogChamp under System Settings → Privacy & Security: **Accessibility** for the TAB overlay, and **Screen Recording** if you turn on *Record games*. Then restart the app
 
 ### In-Game Overlay
 
@@ -325,7 +281,7 @@ pnpm tauri build
 
 ```bash
 # Bump version, commit, tag, and push (triggers CI build + GitHub Release)
-./scripts/release.sh 0.14.0
+./scripts/release.sh 0.X.0
 ```
 
 ---
@@ -350,7 +306,7 @@ pnpm tauri build
 
 ## Disclaimer
 
-QueryLoL Desktop is not endorsed by Riot Games and does not reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
+FogChamp is not endorsed by Riot Games and does not reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
 ## License
 

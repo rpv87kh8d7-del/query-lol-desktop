@@ -93,7 +93,7 @@ pub struct AppState {
     /// it triggers the Screen Recording permission prompt).
     pub record_games: bool,
     /// Native notification when the ready check pops, shown only while the
-    /// QueryLoL window is not focused. Never accepts on the player's behalf.
+    /// FogChamp window is not focused. Never accepts on the player's behalf.
     pub match_found_notify: bool,
     /// Closing the window keeps the app in the tray (Windows).
     pub close_to_tray: bool,

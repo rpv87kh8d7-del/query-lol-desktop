@@ -28,16 +28,16 @@ pub fn show_main(app: &AppHandle) {
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open QueryLoL", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open FogChamp", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let Some(icon) = app.default_window_icon().cloned() else {
         log::warn!("tray: no icon to show");
         return Ok(());
     };
-    TrayIconBuilder::with_id("querylol")
+    TrayIconBuilder::with_id("fogchamp")
         .icon(icon)
-        .tooltip("QueryLoL")
+        .tooltip("FogChamp")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {

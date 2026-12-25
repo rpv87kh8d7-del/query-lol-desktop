@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "QueryLoL",
-  "version": "0.28.27",
-  "identifier": "ia.ixen.query-lol-desktop",
+  "productName": "FogChamp",
+  "version": "0.29.0",
+  "identifier": "app.fogchamp.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -22,7 +22,7 @@
       },
       {
         "label": "overlay",
-        "title": "QueryLoL Overlay",
+        "title": "FogChamp Overlay",
         "url": "/index.html",
         "width": 340,
         "height": 820,
@@ -52,7 +52,6 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
-      "icons/Assets.car",
       "icons/icon.ico"
     ],
     "macOS": {}

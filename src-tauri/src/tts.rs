@@ -21,7 +21,7 @@ const MAX_QUEUED: usize = 3;
 const MAX_SPEAK: Duration = Duration::from_secs(15);
 
 // Default English voice. Samantha is shipped with all modern macOS by default.
-// User can override by setting QUERYLOL_TTS_VOICE env var (e.g. "Daniel" for UK).
+// User can override by setting FOGCHAMP_TTS_VOICE env var (e.g. "Daniel" for UK).
 #[cfg(target_os = "macos")]
 const MACOS_VOICE: &str = "Samantha";
 
@@ -124,7 +124,7 @@ fn wait_for(child: std::io::Result<std::process::Child>) {
 #[cfg(target_os = "macos")]
 fn speak_now(text: &str, volume: u8) {
     use std::process::Command;
-    let voice = std::env::var("QUERYLOL_TTS_VOICE").unwrap_or_else(|_| MACOS_VOICE.to_string());
+    let voice = std::env::var("FOGCHAMP_TTS_VOICE").unwrap_or_else(|_| MACOS_VOICE.to_string());
     wait_for(
         Command::new("say")
             .args(["-v", &voice, "-r", "220"])

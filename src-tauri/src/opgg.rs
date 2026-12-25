@@ -68,7 +68,7 @@ fn remember(url: &str, body: &str) {
 async fn fetch_body(url: &str) -> Result<String, String> {
     let resp = http_client()
         .get(url)
-        .header("User-Agent", "QueryLoLDesktop/0.1")
+        .header("User-Agent", "FogChamp/0.1")
         .send()
         .await
         .map_err(|e| format!("HTTP request failed: {}", e))?;
