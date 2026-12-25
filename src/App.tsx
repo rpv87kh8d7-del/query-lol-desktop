@@ -5,6 +5,7 @@ import { parseItemStats, emptyItemStats, type ItemStats } from "./itemStats";
 import { Toggle, Segmented, Select, GearIcon, useDismiss, SectionLabel, Badge, CheckIcon, WarnIcon } from "./ui";
 import { Home, weekLp } from "./Home";
 import { matchPrompt } from "./matchPrompt";
+import { settleTeam } from "./roles";
 import { trackedGames, type GameMistakes, type ReviewItem } from "./habits";
 import { useRecordings, RecordingCard, RecordingPlayer, RecordingsLibrary, RecordingNotice, RecIndicator, WatchPill, fmtClock as fmtGameClock, type Recording, type ChampionMap, type RecordingStatus, type Mistake } from "./recordings";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -976,7 +977,7 @@ const CHAMP_ROLES: Record<number, Role[]> = {
   31: ["top", "jungle"], 75: ["top", "jungle"], 82: ["top"], 83: ["top"], 56: ["top", "middle"],
   897: ["top"], 50: ["top", "middle", "utility"], 875: ["top"], 60: ["top", "jungle"],
   // Jungle
-  121: ["jungle"], 64: ["jungle"], 19: ["jungle"], 11: ["jungle"], 2: ["jungle", "top"],
+  121: ["jungle"], 64: ["jungle"], 19: ["jungle", "top"], 11: ["jungle"], 2: ["jungle", "top"],
   421: ["jungle"], 79: ["jungle"], 5: ["jungle"], 113: ["jungle"], 76: ["jungle"],
   77: ["jungle", "top"], 33: ["jungle", "top"], 9: ["jungle", "middle"], 28: ["jungle"],
   104: ["jungle"], 107: ["jungle"], 141: ["jungle"], 234: ["jungle"], 35: ["jungle"],
@@ -990,7 +991,7 @@ const CHAMP_ROLES: Record<number, Role[]> = {
   131: ["middle"], 134: ["middle"], 142: ["middle"], 143: ["middle", "utility"], 157: ["middle", "top"],
   161: ["middle"], 163: ["middle"], 238: ["middle"], 246: ["middle"], 268: ["middle"],
   517: ["middle"], 518: ["middle", "top"], 711: ["middle"],
-  777: ["middle", "top"], 800: ["middle"], 805: ["middle"], 901: ["middle"], 950: ["middle", "jungle"],
+  777: ["middle", "top"], 800: ["middle"], 805: ["middle"], 901: ["bottom", "middle"], 950: ["middle", "jungle"],
   136: ["middle"], 893: ["middle", "top"], 910: ["middle"], 25: ["middle", "utility"],
   // Bottom (ADC)
   18: ["bottom"], 22: ["bottom"], 29: ["bottom"], 51: ["bottom"], 81: ["bottom"],
@@ -1666,7 +1667,7 @@ let runeCache: Map<number, RuneData> | null = null;
 let runeStyleCache: Map<number, { name: string; icon: string }> | null = null;
 let itemCache: Record<string, ItemData> | null = null;
 
-async function loadChampionData() {
+export async function loadChampionData() {
   await ensureVersion();
   if (championCache) return championCache;
   try {
@@ -5699,7 +5700,7 @@ function HighlightsCard({ stats, ranking, opponent }: { stats: PostGameStats; ra
   );
 }
 
-function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, onReview, recordingError, goalOutcome, compareTier, ownTier }: {
+function PostGameView({ stats: reported, showBack, onViewPlayer, recording, onWatch, onReview, recordingError, goalOutcome, compareTier, ownTier }: {
   stats: PostGameStats; showBack?: boolean; onViewPlayer?: (puuid: string) => void;
   recording?: Recording; onWatch?: (rec: Recording, at?: number) => void;
   onReview?: (title: string, items: ReviewItem[]) => void;
@@ -5707,6 +5708,10 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, onRev
   /** For the ranking, whatever rank the player compares with. */
   ownTier: Tier;
 }) {
+  // Attack ranges help to settle the roles; they may still be loading.
+  const [champsLoaded, setChampsLoaded] = useState(championCache !== null);
+  useEffect(() => { loadChampionData().then(() => setChampsLoaded(true)); }, []);
+  const stats = useMemo(() => settleRoles(reported), [reported, champsLoaded]);
   const [metric, setMetric] = useState<PgMetric>("damage");
   const sorted = [...stats.teams].sort((a, b) => (b.is_winner ? 1 : 0) - (a.is_winner ? 1 : 0));
   const metricMax = Math.max(...stats.teams.flatMap(t => t.players.map(PG_METRIC[metric].get)), 1);
@@ -5894,6 +5899,15 @@ function MistakesPanel({ mistakes, onOpen }: { mistakes: Mistake[]; onOpen?: (ga
       </ol>
     </section>
   );
+}
+
+/** The match with each role once per team (roles.ts). */
+export function settleRoles(stats: PostGameStats): PostGameStats {
+  const facts = (id: number) => ({
+    roles: getChampRoles(id).flatMap(r => normalizeRoleKey(r) ?? []),
+    range: championCache?.[id.toString()]?.range ?? 0,
+  });
+  return { ...stats, teams: stats.teams.map(t => ({ ...t, players: settleTeam(t.players, facts) })) };
 }
 
 // --- Post-game ranking 1-10 (fork) ---

@@ -9,7 +9,8 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   ChampionIcon, ChampionNameLabel, GoalEditor, GOAL_METRICS, GOAL_QUEUES, absoluteLp, analyzeChampionPool,
   formatGoalValue, isPractice, ordinal, queueLabel, rankPostGame, roleName, suggestGoalTarget, timeAgo,
-  type GameGoal, type GoalMetric, type GoalOutcome, type LpEntry, type MatchHistoryEntry, type PostGameStats
+  type GameGoal, type GoalMetric, type GoalOutcome, type LpEntry, type MatchHistoryEntry, type PostGameStats,
+  loadChampionData, settleRoles,
 } from "./App";
 import type { Tier } from "./benchmarks";
 import { WATCHABLE, reviewItems, reviewSecs, topHabit, type GameMistakes, type ReviewItem } from "./habits";
@@ -201,7 +202,7 @@ function HabitCard({ tracked, recordings, goal, outcomes, history, tier, onRevie
  *  so the scoreboards are fetched from the client, once per game. Kept for when
  *  the client is not running. */
 /** Keyed by game and rank: the ranking uses the norms of the player's rank. */
-const PLACES = "querylol.places.v2";
+const PLACES = "querylol.places.v3";
 const places = new Map<string, string>((() => {
   try { return JSON.parse(localStorage.getItem(PLACES) ?? "[]") as [string, string][]; } catch { return []; }
 })());
@@ -218,7 +219,8 @@ function usePlaces(ids: number[], tier: Tier, offline: boolean): (id: number) =>
         try {
           const stats = await invoke<PostGameStats | null>("get_match_scoreboard", { gameId: id });
           if (!stats) continue;
-          const scores = rankPostGame(stats, tier);
+          await loadChampionData();
+          const scores = rankPostGame(settleRoles(stats), tier);
           const mine = [...scores].find(([p]) => p.is_local)?.[1];
           if (!mine) continue;
           places.set(`${id}:${tier}`, mine.mvp ? "1st, MVP" : `${ordinal(mine.rank)} of ${scores.size}`);

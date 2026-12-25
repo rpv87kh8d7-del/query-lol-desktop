@@ -4,7 +4,7 @@
 
 ## Changes in this fork
 
-Current version: **0.28.24**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.28.25**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -47,6 +47,7 @@ Current version: **0.28.24**. The largest changes come first; see [Version histo
 
 | Version | Changes |
 |---|---|
+| **0.28.25** | Past matches: each role once per team, where the client could list two tops and no bot; old placements are worked out again |
 | **0.28.24** | Post-game header shows kills and objectives of both teams instead of spells and items, and a clearer score; tooltips for Copy for Claude and matchup tips; objectives in the Claude text |
 | **0.28.23** | Dying again soon after respawning no longer claims where it happened; Copy for Claude says "enemy jungler" and points out when gold and CS do not match |
 | **0.28.22** | "Copy for Claude" on the post-game summary: the game as text with a question for an AI |
