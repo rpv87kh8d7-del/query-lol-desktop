@@ -154,11 +154,18 @@ pub struct Mistake {
     /// unspent_gold | early_death | quick_death | cs_gap | no_vision
     pub kind: String,
     pub title: String,
+    #[serde(default, deserialize_with = "saved_detail")]
     pub detail: String,
     /// One actionable sentence; the top item's is shown as the takeaway.
     pub takeaway: String,
     /// Sort key, most important first.
     pub severity: f64,
+}
+
+/// Recordings saved before 0.28.23 claim to know where a quick death happened.
+fn saved_detail<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    Ok(if s == "Walked back into the same fight" { String::new() } else { s })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

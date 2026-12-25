@@ -172,7 +172,8 @@ fn quick_deaths(trace: &[TraceSample], deaths: &[f64], out: &mut Vec<Mistake>) {
             time: d,
             kind: "quick_death".into(),
             title: format!("Died again {}s after respawning", after.round() as i64),
-            detail: "Walked back into the same fight".into(),
+            // When, not why: where the player went is not in the data.
+            detail: format!("You respawned at {}", clock(r)),
             takeaway: format!(
                 "After a death, regroup before rejoining: at {} you died again {} s after respawning.",
                 clock(d),
@@ -321,6 +322,16 @@ mod tests {
         let kinds: Vec<&str> = m.iter().map(|m| m.kind.as_str()).collect();
         assert_eq!(kinds, ["quick_death", "early_death"]);
         assert_eq!(m[0].title, "Died again 25s after respawning");
+        assert_eq!(m[0].detail, "You respawned at 2:30");
+    }
+
+    #[test]
+    fn old_quick_death_detail_is_dropped() {
+        let saved = |detail: &str| serde_json::from_value::<Mistake>(serde_json::json!({
+            "time": 1.0, "kind": "quick_death", "title": "t", "detail": detail, "takeaway": "a", "severity": 1.0
+        })).unwrap().detail;
+        assert_eq!(saved("Walked back into the same fight"), "");
+        assert_eq!(saved("You respawned at 2:30"), "You respawned at 2:30");
     }
 
     #[test]

@@ -108,6 +108,15 @@ export function matchPrompt({ stats, opponent, scores, mistakes, tier, goal, cha
   };
   const averageShare = (norm: number | undefined) => norm === undefined ? "" : ` (${rankName} average ${pct(norm)})`;
   const cs = me.cs / mins, gold = me.gold_earned / mins, vision = me.vision_score / mins;
+  // Farm and gold that point different ways deserve a look; what the rest of
+  // the gold came from is not in the data. A support's CS says nothing here.
+  let mismatch: string | null = null;
+  if (avg && role !== "UTILITY") {
+    const farm = cs / avg.cs_min, income = gold / avg.gold_min;
+    const tail = "Gold also comes from kills, assists, towers and objectives, and the data does not show which of them made the difference.";
+    if (farm >= 1 && income <= 0.9) mismatch = `- Worth noting: my gold was ${pct(1 - income)} below average although my CS was not below average. ${tail}`;
+    if (farm <= 0.9 && income >= 1) mismatch = `- Worth noting: my gold was not below average although my CS was ${pct(1 - farm)} below average. ${tail}`;
+  }
   section("My numbers", [
     `- KDA: ${me.kills}/${me.deaths}/${me.assists}${avg ? ` (${rankName} average ${avg.deaths.toFixed(1)} deaths per game)` : ""}`,
     `- CS: ${me.cs}, ${cs.toFixed(1)} per minute${versus(cs, avg?.cs_min, 1, "", "CS")}`,
@@ -115,9 +124,10 @@ export function matchPrompt({ stats, opponent, scores, mistakes, tier, goal, cha
     `- Kill participation: ${pct(me.kill_participation)}${averageShare(avg?.kp)}`,
     `- Share of my team's damage: ${pct(me.damage_share)}${averageShare(avg?.dmg_share)}`,
     `- Vision score: ${me.vision_score}, ${vision.toFixed(2)} per minute${versus(vision, avg?.vision_min, 2, "")}; wards placed ${me.wards_placed}, cleared ${me.wards_killed}`,
+    ...(mismatch ? [mismatch] : []),
   ]);
 
-  if (opponent) section(`Against my lane opponent, ${champion(opponent.champion_id)}`, [
+  if (opponent) section(`Against ${role === "JUNGLE" ? "the enemy jungler" : "my lane opponent"}, ${champion(opponent.champion_id)}`, [
     `- Their KDA: ${opponent.kills}/${opponent.deaths}/${opponent.assists}`,
     `- CS: ${signed(me.cs - opponent.cs)} for me; gold: ${signed(me.gold_earned - opponent.gold_earned)}; damage to champions: ${signed(me.total_damage - opponent.total_damage)}; vision score: ${signed(me.vision_score - opponent.vision_score)}`,
   ]);
