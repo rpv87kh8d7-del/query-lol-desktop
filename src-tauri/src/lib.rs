@@ -126,6 +126,26 @@ fn detect_flash_key(history: &[models::MatchHistoryEntry]) -> Option<String> {
     else { None }
 }
 
+/// Adds a reading of the rank when it differs from the last one. Returns whether
+/// it did.
+fn record_lp(history: &mut Vec<config::LpEntry>, ranked: &models::RankedInfo, game_id: Option<i64>) -> bool {
+    if matches!(ranked.tier.as_str(), "" | "NONE" | "UNRANKED")
+        || history.last().is_some_and(|l| l.lp == ranked.lp && l.tier == ranked.tier && l.rank == ranked.rank)
+    {
+        return false;
+    }
+    history.push(config::LpEntry {
+        timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64,
+        lp: ranked.lp,
+        tier: ranked.tier.clone(),
+        rank: ranked.rank.clone(),
+        game_id,
+    });
+    let excess = history.len().saturating_sub(LP_HISTORY_MAX);
+    history.drain(..excess);
+    true
+}
+
 fn remember_player(app: &tauri::AppHandle, s: &AppState) {
     let Some(puuid) = s.summoner_puuid.clone() else { return };
     if s.match_history.is_empty() { return; }
@@ -568,21 +588,7 @@ async fn watcher_loop(state: SharedState, app_handle: tauri::AppHandle) {
                         set_match_history(&mut s, history);
                     }
                     if let Ok(ranked) = ranked {
-                        // Record initial LP if history is empty or LP changed
-                        let should_record = s.lp_history.last()
-                            .map(|last| last.lp != ranked.lp || last.tier != ranked.tier || last.rank != ranked.rank)
-                            .unwrap_or(true);
-                        if should_record && ranked.tier != "UNRANKED" {
-                            s.lp_history.push(config::LpEntry {
-                                timestamp: std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_millis() as i64,
-                                lp: ranked.lp,
-                                tier: ranked.tier.clone(),
-                                rank: ranked.rank.clone(),
-                            });
-                        }
+                        record_lp(&mut s.lp_history, &ranked, None);
                         s.ranked = Some(ranked);
                     }
                     remember_player(&app_handle, &s);
@@ -790,6 +796,11 @@ struct LaneData {
     champions: Vec<advisor::LaneChampion>,
 }
 
+const LP_HISTORY_MAX: usize = 50;
+const RANKED_SOLO: i64 = 420;
+/// How many times, once a second, the post-game screen asks for the new LP.
+const LP_TRIES: u32 = 60;
+
 /// How often a running game sends the whole state rather than a `LiveTick`.
 const FULL_STATE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -814,6 +825,9 @@ async fn poll_loop(
     let mut build_tried: Option<std::time::Instant> = None;
     // Bounded retries for backfilling the post-game gold chart from the LCU.
     let mut timeline_backfill_tries: u32 = 0;
+    // The ranked game whose LP change the client has not shown yet.
+    let mut lp_pending: Option<(i64, u32)> = None;
+    let mut refresh_due = false;
     // The game whose summary already uses the match's own timeline.
     let mut timeline_done: i64 = 0;
     // Re-fetches of an incomplete live-game roster, and when the last ran.
@@ -863,6 +877,9 @@ async fn poll_loop(
             let mut s = state.lock().await;
             if s.post_game_dismissed {
                 s.post_game_dismissed = false;
+                // Back had already set the status that a finished game changes
+                // below, so the new history and rank would never be fetched.
+                refresh_due = true;
             }
         }
 
@@ -1451,6 +1468,7 @@ async fn poll_loop(
                                 }
                             }
                         }
+                        lp_pending = (queue_id == RANKED_SOLO && stats.game_id > 0).then_some((stats.game_id, 0));
                         if recorder::is_recording(&rec) {
                             let info = recording_info(&s, Some(&stats));
                             finish_recording(&rec, &app_handle, info);
@@ -1495,6 +1513,19 @@ async fn poll_loop(
                         }
                     }
                 }
+                if let Some((game_id, tries)) = lp_pending {
+                    lp_pending = (tries + 1 < LP_TRIES).then_some((game_id, tries + 1));
+                    if let Ok(ranked) = lcu::get_ranked_stats(&creds).await {
+                        let mut s = state.lock().await;
+                        if record_lp(&mut s.lp_history, &ranked, Some(game_id)) {
+                            log::info!("LP after the game: {} {} {} (try {})", ranked.tier, ranked.rank, ranked.lp, tries + 1);
+                            lp_pending = None;
+                            s.ranked = Some(ranked);
+                            save_config(&app_handle, &s);
+                            let _ = app_handle.emit("app-state-changed", s.clone());
+                        }
+                    }
+                }
             }
         } else {
             let mut s = state.lock().await;
@@ -1503,7 +1534,8 @@ async fn poll_loop(
                 drop(s);
                 continue;
             }
-            if s.status != ConnectionStatus::Connected {
+            if s.status != ConnectionStatus::Connected || refresh_due {
+                refresh_due = false;
                 s.status = ConnectionStatus::Connected;
                 s.champion_id = None;
                 s.champion_name = None;
@@ -1535,30 +1567,9 @@ async fn poll_loop(
                     set_match_history(&mut s, history);
                 }
                 if let Ok(ranked) = ranked {
-                    // Record LP if it changed
-                    let should_record = s.ranked.as_ref()
-                        .map(|old| old.lp != ranked.lp || old.tier != ranked.tier || old.rank != ranked.rank)
-                        .unwrap_or(true);
-
-                    if should_record && ranked.tier != "UNRANKED" {
-                        let entry = config::LpEntry {
-                            timestamp: std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_millis() as i64,
-                            lp: ranked.lp,
-                            tier: ranked.tier.clone(),
-                            rank: ranked.rank.clone(),
-                        };
-                        s.lp_history.push(entry);
-                        // Keep last 50 entries
-                        if s.lp_history.len() > 50 {
-                            s.lp_history = s.lp_history[s.lp_history.len()-50..].to_vec();
-                        }
-                        // Persist
+                    if record_lp(&mut s.lp_history, &ranked, None) {
                         save_config(&app_handle, &s);
                     }
-
                     s.ranked = Some(ranked);
                 }
                 remember_player(&app_handle, &s);
@@ -2545,5 +2556,36 @@ mod habit_tests {
         assert_eq!(overlay_spot(false, "top-right", "bottom-left"), "bottom-left");
         assert_eq!(overlay_spot(true, "top-right", "bottom-left"), "top-right");
         assert_eq!(overlay_spot(false, "off", "same"), "top-left");
+    }
+}
+
+#[cfg(test)]
+mod lp_tests {
+    use super::*;
+
+    fn ranked(tier: &str, rank: &str, lp: i64) -> models::RankedInfo {
+        models::RankedInfo { tier: tier.into(), rank: rank.into(), lp, wins: 0, losses: 0 }
+    }
+
+    #[test]
+    fn a_reading_is_kept_only_when_the_rank_changed() {
+        let mut h = vec![];
+        assert!(!record_lp(&mut h, &ranked("NONE", "", 0), None));
+        assert!(record_lp(&mut h, &ranked("SILVER", "III", 87), None));
+        // The client still shows the old LP right after a game.
+        assert!(!record_lp(&mut h, &ranked("SILVER", "III", 87), Some(7)));
+        assert!(record_lp(&mut h, &ranked("SILVER", "II", 7), Some(7)));
+        assert_eq!(h.iter().map(|e| e.game_id).collect::<Vec<_>>(), [None, Some(7)]);
+        // Same LP in another division is a change.
+        assert!(record_lp(&mut h, &ranked("SILVER", "I", 7), None));
+        for lp in 0..80 { record_lp(&mut h, &ranked("GOLD", "IV", lp), None); }
+        assert_eq!((h.len(), h.last().unwrap().lp), (LP_HISTORY_MAX, 79));
+    }
+
+    #[test]
+    fn older_readings_without_a_game_still_load() {
+        let e: config::LpEntry = serde_json::from_str(r#"{"timestamp":1,"lp":5,"tier":"GOLD","rank":"II"}"#).unwrap();
+        assert_eq!(e.game_id, None);
+        assert!(!serde_json::to_string(&e).unwrap().contains("game_id"));
     }
 }

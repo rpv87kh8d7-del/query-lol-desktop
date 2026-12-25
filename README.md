@@ -4,7 +4,7 @@
 
 ## Changes in this fork
 
-Current version: **0.28.26**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.28.27**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -47,6 +47,7 @@ Current version: **0.28.26**. The largest changes come first; see [Version histo
 
 | Version | Changes |
 |---|---|
+| **0.28.27** | LP won or lost at the top of the post-game screen; match history and LP are updated after pressing Back early |
 | **0.28.26** | Copy for Claude: marks deaths in the last 30 seconds, and points out more cases where gold and CS do not match |
 | **0.28.25** | Past matches: each role once per team, where the client could list two tops and no bot; old placements are worked out again |
 | **0.28.24** | Post-game header shows kills and objectives of both teams instead of spells and items, and a clearer score; tooltips for Copy for Claude and matchup tips; objectives in the Claude text |

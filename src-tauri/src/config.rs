@@ -145,6 +145,9 @@ pub struct LpEntry {
     pub lp: i64,
     pub tier: String,
     pub rank: String,
+    /// The ranked game it was read right after, when that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_id: Option<i64>,
 }
 
 fn default_region() -> String { "euw".to_string() }

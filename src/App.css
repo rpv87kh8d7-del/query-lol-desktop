@@ -1214,6 +1214,16 @@
 
 /* --- Post-game A+ (fork): hero, score, performance overview, cards --- */
 .pg-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.pg-lp { display: flex; align-items: center; gap: 10px; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pg-lp img { display: block; object-fit: contain; }
+.pg-lp-rank { font-weight: 700; }
+.pg-lp-now { color: var(--text-secondary); }
+.pg-lp b.is-won { color: var(--positive); }
+.pg-lp b.is-lost { color: var(--negative); }
+.pg-lp-bar { display: flex; width: 160px; height: 6px; border-radius: 3px; overflow: hidden; background: var(--surface-3); }
+.pg-lp-bar i { background: var(--accent-gold); }
+.pg-lp-bar i.is-won { background: var(--positive); }
+.pg-lp-bar i.is-lost { background: var(--negative); opacity: .55; }
 .pg-copy { display: flex; align-items: center; gap: 12px; }
 .pg-copy .tt-wrap { align-items: center; gap: 8px; }
 .pg-copy-help {

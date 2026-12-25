@@ -6,6 +6,7 @@ import { Toggle, Segmented, Select, GearIcon, useDismiss, SectionLabel, Badge, C
 import { Home, weekLp } from "./Home";
 import { matchPrompt } from "./matchPrompt";
 import { settleTeam } from "./roles";
+import { isApex, lpChange, type LpChange } from "./lp";
 import { trackedGames, type GameMistakes, type ReviewItem } from "./habits";
 import { useRecordings, RecordingCard, RecordingPlayer, RecordingsLibrary, RecordingNotice, RecIndicator, WatchPill, fmtClock as fmtGameClock, type Recording, type ChampionMap, type RecordingStatus, type Mistake } from "./recordings";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -233,6 +234,8 @@ export interface LpEntry {
   lp: number;
   tier: string;
   rank: string;
+  /** The ranked game it was read right after, when known. */
+  game_id?: number;
 }
 
 export type GoalMetric = "deaths" | "unspent_gold" | "cs_min" | "vision_min" | "kp" | "damage_share";
@@ -2843,7 +2846,8 @@ function App() {
         <PostGameView stats={state.post_game} showBack={true} onViewPlayer={viewPlayer}
           recording={recordingFor(state.post_game.game_id)} onWatch={watch} onReview={startReview} compareTier={compareTier} ownTier={ownTier}
           recordingError={state.record_games ? state.recording.error : null}
-          goalOutcome={state.goal_history.find(o => o.game_id === state.post_game?.game_id)} />
+          goalOutcome={state.goal_history.find(o => o.game_id === state.post_game?.game_id)}
+          lpHistory={state.lp_history} matches={state.match_history} />
       )}
 
       {watchedRec && (
@@ -5700,13 +5704,15 @@ function HighlightsCard({ stats, ranking, opponent }: { stats: PostGameStats; ra
   );
 }
 
-function PostGameView({ stats: reported, showBack, onViewPlayer, recording, onWatch, onReview, recordingError, goalOutcome, compareTier, ownTier }: {
+function PostGameView({ stats: reported, showBack, onViewPlayer, recording, onWatch, onReview, recordingError, goalOutcome, compareTier, ownTier, lpHistory, matches }: {
   stats: PostGameStats; showBack?: boolean; onViewPlayer?: (puuid: string) => void;
   recording?: Recording; onWatch?: (rec: Recording, at?: number) => void;
   onReview?: (title: string, items: ReviewItem[]) => void;
   recordingError?: string | null; goalOutcome?: GoalOutcome; compareTier: Tier;
   /** For the ranking, whatever rank the player compares with. */
   ownTier: Tier;
+  lpHistory: LpEntry[];
+  matches: MatchHistoryEntry[];
 }) {
   // Attack ranges help to settle the roles; they may still be loading.
   const [champsLoaded, setChampsLoaded] = useState(championCache !== null);
@@ -5722,6 +5728,7 @@ function PostGameView({ stats: reported, showBack, onViewPlayer, recording, onWa
   const opponent = local ? postGameOpponent(stats, local) : null;
   const mins = Math.max(1, stats.game_duration_secs / 60);
   const mistakes = stats.mistakes?.length ? stats.mistakes : recording?.mistakes ?? [];
+  const lp = localTeam ? lpChange(stats.game_id, localTeam.is_winner, lpHistory, matches) : null;
   const reviewText = () => matchPrompt({
     stats, opponent, scores: ranking, mistakes, tier: compareTier,
     goal: goalOutcome && { text: goalText(goalOutcome), value: formatGoalValue(goalOutcome.metric, goalOutcome.value), met: goalOutcome.met },
@@ -5736,6 +5743,7 @@ function PostGameView({ stats: reported, showBack, onViewPlayer, recording, onWa
       {showBack && (
         <div className="pg-topbar">
           <button className="q-btn q-btn-secondary pg-back" onClick={() => invoke("back_to_lobby")}>&larr; Back</button>
+          {lp && <LpProgress change={lp} />}
           {local && <CopyForClaude text={reviewText} />}
         </div>
       )}
@@ -5830,6 +5838,30 @@ async function copyText(text: string): Promise<boolean> {
   const ok = document.execCommand("copy");
   el.remove();
   return ok;
+}
+
+/** Your rank after the game, with what the game added or took on the bar. */
+function LpProgress({ change: c }: { change: LpChange }) {
+  const won = c.delta > 0;
+  const name = `${titleCase(c.tier)}${isApex(c.tier) ? "" : ` ${c.rank}`}`;
+  // Within the division: after a promotion all of it is new.
+  const before = Math.max(0, Math.min(100, c.lp - c.delta));
+  const now = Math.min(100, c.lp);
+  return (
+    <div className="pg-lp" role="group" aria-label={`${name}, ${c.lp} LP, ${won ? "+" : ""}${c.delta} LP`}>
+      <img src={rankEmblemUrl(c.tier)} alt="" width={26} height={26} />
+      <span className="pg-lp-rank">{name}</span>
+      {!isApex(c.tier) && (
+        <span className="pg-lp-bar" aria-hidden="true">
+          <i style={{ width: `${Math.min(before, now)}%` }} />
+          <i className={won ? "is-won" : "is-lost"} style={{ width: `${Math.abs(now - before)}%` }} />
+        </span>
+      )}
+      <span className="pg-lp-now">{c.lp} LP</span>
+      <b className={won ? "is-won" : "is-lost"}>{won ? "+" : "−"}{Math.abs(c.delta)}</b>
+      {c.move && <Badge tone={c.move === "promoted" ? "gold" : "neutral"}>{c.move === "promoted" ? "Promoted" : "Demoted"}</Badge>}
+    </div>
+  );
 }
 
 /** Copies the game as a question for an AI (matchPrompt.ts). */
