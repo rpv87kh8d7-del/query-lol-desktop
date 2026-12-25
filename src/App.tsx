@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { parseItemStats, emptyItemStats, type ItemStats } from "./itemStats";
 import { Toggle, Segmented, Select, GearIcon, useDismiss, SectionLabel, Badge, CheckIcon, WarnIcon } from "./ui";
 import { Home, weekLp } from "./Home";
+import { matchPrompt } from "./matchPrompt";
 import { trackedGames, type GameMistakes, type ReviewItem } from "./habits";
 import { useRecordings, RecordingCard, RecordingPlayer, RecordingsLibrary, RecordingNotice, RecIndicator, WatchPill, fmtClock as fmtGameClock, type Recording, type ChampionMap, type RecordingStatus, type Mistake } from "./recordings";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -5677,6 +5678,14 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, onRev
   const scores = useMemo(() => postGameScores(stats, ranking), [stats, ranking]);
   const opponent = local ? postGameOpponent(stats, local) : null;
   const mins = Math.max(1, stats.game_duration_secs / 60);
+  const mistakes = stats.mistakes?.length ? stats.mistakes : recording?.mistakes ?? [];
+  const reviewText = () => matchPrompt({
+    stats, opponent, scores: ranking, mistakes, tier: compareTier,
+    goal: goalOutcome && { text: goalText(goalOutcome), value: formatGoalValue(goalOutcome.metric, goalOutcome.value), met: goalOutcome.met },
+    champion: id => championCache?.[id.toString()]?.name ?? "unknown champion",
+    item: id => getItemData(id)?.name ?? null,
+    rune: id => runeCache?.get(id)?.name ?? null,
+  });
   const openAt = (t: number) => recording && onWatch ? onWatch(recording, Math.max(0, t - 8 + (recording.offset_secs ?? 0))) : undefined;
 
   return (
@@ -5684,6 +5693,7 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, onRev
       {showBack && (
         <div className="pg-topbar">
           <button className="q-btn q-btn-secondary pg-back" onClick={() => invoke("back_to_lobby")}>&larr; Back</button>
+          {local && <CopyForClaude text={reviewText} />}
         </div>
       )}
       {local && localTeam ? (
@@ -5735,7 +5745,7 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, onRev
           </div>
         </div>
         <aside className="pg-aside">
-          <MistakesPanel mistakes={stats.mistakes?.length ? stats.mistakes : recording?.mistakes ?? []}
+          <MistakesPanel mistakes={mistakes}
             onOpen={recording && onWatch ? openAt : undefined} />
           {local && opponent && opponent.champion_id > 0 && (
             <PostGameMatchupNote yourId={local.champion_id} enemyId={opponent.champion_id} />
@@ -5761,6 +5771,46 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, onRev
         <GoldDiffTimeline timeline={stats.gold_timeline} deaths={stats.death_events} duration={stats.game_duration_secs}
           onDeath={recording && onWatch ? openAt : undefined} />
       )}
+    </div>
+  );
+}
+
+/** Puts text on the clipboard. The older way is for a webview that refuses the
+ *  clipboard API. */
+async function copyText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* below */ }
+  const el = document.createElement("textarea");
+  el.value = text;
+  el.style.cssText = "position:fixed;opacity:0";
+  document.body.append(el);
+  el.select();
+  const ok = document.execCommand("copy");
+  el.remove();
+  return ok;
+}
+
+/** Copies the game as a question for an AI (matchPrompt.ts). */
+function CopyForClaude({ text }: { text: () => string | null }) {
+  const [phase, setPhase] = useState<"idle" | "done" | "failed">("idle");
+  useEffect(() => {
+    if (phase === "idle") return;
+    const t = setTimeout(() => setPhase("idle"), 6000);
+    return () => clearTimeout(t);
+  }, [phase]);
+  const click = async () => {
+    // Nothing may wait before the copy: WebKit allows it only within the click.
+    const t = text();
+    setPhase(t && await copyText(t) ? "done" : "failed");
+  };
+  return (
+    <div className="pg-copy">
+      <span className="pg-copy-note" role="status">
+        {phase === "done" ? "Copied. Paste it into Claude or another AI." : phase === "failed" ? "Could not copy this game." : ""}
+      </span>
+      <button className="q-btn q-btn-secondary pg-back" onClick={click}
+        title="Copies this game's numbers with a question for an AI. Other players' names are left out.">
+        {phase === "done" ? "Copied" : "Copy for Claude"}
+      </button>
     </div>
   );
 }
