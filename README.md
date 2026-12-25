@@ -22,7 +22,7 @@ Current version: **0.28.22**. The largest changes come first; see [Version histo
 12. **Short review.** Plays only the deaths and mistakes of a recording, one after the other, or the same mistake across games.
 13. **Recurring mistakes.** The app remembers what went wrong in each ranked or normal game it followed, and shows what keeps coming back. Dying with over 1,300 gold can now be a goal.
 14. **Copy for Claude.** A button on the post-game summary copies the game as text with a question, to paste into Claude or another AI for a short review. The app does the comparisons, nothing is sent automatically, and other players' names are left out.
-14. **Measured averages per rank and role.** You are compared with real ranked averages instead of rough estimates, for your own rank or one you pick in Settings, and the post-game ranking uses them too. Data: [Fogbreak](https://fogbreak.eu/numbers-by-rank/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (CS, vision, wards, kill participation, damage share; patch 26.24), [Facecheck.gg](https://facecheck.gg) (gold, KDA, deaths) and [METAsrc](https://www.metasrc.com) (wards cleared, objectives and damage taken, ranking only).
+15. **Measured averages per rank and role.** You are compared with real ranked averages instead of rough estimates, for your own rank or one you pick in Settings, and the post-game ranking uses them too. Data: [Fogbreak](https://fogbreak.eu/numbers-by-rank/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (CS, vision, wards, kill participation, damage share; patch 26.24), [Facecheck.gg](https://facecheck.gg) (gold, KDA, deaths) and [METAsrc](https://www.metasrc.com) (wards cleared, objectives and damage taken, ranking only).
 
 ### Fixes to the original
 
