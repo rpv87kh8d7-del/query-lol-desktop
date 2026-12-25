@@ -118,8 +118,10 @@ export function matchPrompt({ stats, opponent, scores, mistakes, tier, goal, cha
   if (avg && role !== "UTILITY") {
     const farm = cs / avg.cs_min, income = gold / avg.gold_min;
     const tail = "Gold also comes from kills, assists, towers and objectives, and the data does not show which of them made the difference.";
-    if (farm >= 1 && income <= 0.9) mismatch = `- Worth noting: my gold was ${pct(1 - income)} below average although my CS was not below average. ${tail}`;
-    if (farm <= 0.9 && income >= 1) mismatch = `- Worth noting: my gold was not below average although my CS was ${pct(1 - farm)} below average. ${tail}`;
+    if ((farm >= 1 && income <= 0.9) || (farm <= 0.9 && income >= 1) || Math.abs(farm - income) >= 0.2) {
+      const than = (x: number) => Math.round(Math.abs(x - 1) * 100) < 3 ? "about average" : `${pct(Math.abs(x - 1))} ${x > 1 ? "above" : "below"} average`;
+      mismatch = `- Worth noting: my CS was ${than(farm)} but my gold was ${than(income)}. ${tail}`;
+    }
   }
   section("My numbers", [
     `- KDA: ${me.kills}/${me.deaths}/${me.assists}${avg ? ` (${rankName} average ${avg.deaths.toFixed(1)} deaths per game)` : ""}`,
@@ -156,8 +158,14 @@ export function matchPrompt({ stats, opponent, scores, mistakes, tier, goal, cha
   ]);
 
   const deaths = stats.death_events.filter(d => d.is_ally && d.champion_id === me.champion_id).map(d => d.game_time).sort((a, b) => a - b);
+  // One as the enemy Nexus falls changes nothing, which the time alone does not
+  // say. In a loss it may be the reason.
+  const deathAt = (t: number) => {
+    const left = Math.max(0, Math.round(stats.game_duration_secs - t));
+    return clock(t) + (left <= 30 ? ` (${left} s before the game ended${team.is_winner ? ", too late to matter" : ""})` : "");
+  };
   section("Timeline (times and gold are approximate)", [
-    ...(deaths.length ? [`- My deaths: ${deaths.map(clock).join(", ")}${deaths.length < me.deaths ? ` (${me.deaths - deaths.length} more without a known time)` : ""}`] : []),
+    ...(deaths.length ? [`- My deaths: ${deaths.map(deathAt).join(", ")}${deaths.length < me.deaths ? ` (${me.deaths - deaths.length} more without a known time)` : ""}`] : []),
     ...goldLines(stats),
   ]);
 
