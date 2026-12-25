@@ -1,4 +1,4 @@
-// The home screen between games: one goal, what to play, the mistake that
+// The home screen between games: one goal, your LP, what to play, the mistake that
 // keeps coming back, and the last few games. Everything else has moved to the
 // Games and Progress pages.
 //
@@ -10,7 +10,7 @@ import {
   ChampionIcon, ChampionNameLabel, GoalEditor, GOAL_METRICS, GOAL_QUEUES, absoluteLp, analyzeChampionPool,
   formatGoalValue, isPractice, ordinal, queueLabel, rankPostGame, roleName, suggestGoalTarget, timeAgo,
   type GameGoal, type GoalMetric, type GoalOutcome, type LpEntry, type MatchHistoryEntry, type PostGameStats,
-  loadChampionData, settleRoles,
+  loadChampionData, settleRoles, LpLine, lpDay, lpDiff, lpRankLabel,
 } from "./App";
 import type { Tier } from "./benchmarks";
 import { WATCHABLE, reviewItems, reviewSecs, topHabit, type GameMistakes, type ReviewItem } from "./habits";
@@ -110,7 +110,8 @@ function NextGoal({ goal, outcomes, history, tracked, tier, editing, onEditing }
   );
 }
 
-function PlayThese({ history }: { history: MatchHistoryEntry[] }) {
+/** `row`: one slim row, when the LP graph has the place beside the goal. */
+function PlayThese({ history, row }: { history: MatchHistoryEntry[]; row: boolean }) {
   // Without enough games on a champion to judge it, these are only listed.
   const [judged, picks] = useMemo(() => {
     const pool = analyzeChampionPool(history)[0];
@@ -131,6 +132,21 @@ function PlayThese({ history }: { history: MatchHistoryEntry[] }) {
     return [false, [...by.values()].sort((a, b) => b.games - a.games).slice(0, 3)] as const;
   }, [history]);
   if (picks.length === 0) return null;
+  if (row) return (
+    <section className="home-card home-picks-row">
+      <h2>{judged ? "Play one of these" : "Your most played"}</h2>
+      {picks.map(c => (
+        <div key={c.id} className="home-pick-slim">
+          <ChampionIcon championId={c.id} size={40} />
+          <div>
+            <div className="home-strong"><ChampionNameLabel championId={c.id} fallback="..." /></div>
+            <div className="home-sub">{Math.round((c.wins / c.games) * 100)}% in {c.games} {c.games === 1 ? "game" : "games"}</div>
+            {c.why && <div className="home-sub">{c.why}</div>}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
   return (
     <section className="home-card home-picks">
       <h2>{judged ? "Play one of these" : "Your most played"}</h2>
@@ -148,6 +164,24 @@ function PlayThese({ history }: { history: MatchHistoryEntry[] }) {
           </div>
         </div>
       ))}
+    </section>
+  );
+}
+
+function LpCard({ history }: { history: LpEntry[] }) {
+  const last = history[history.length - 1];
+  const diff = lpDiff(history);
+  return (
+    <section className="home-card home-lp" aria-label="LP progress">
+      <h2>LP progress</h2>
+      <div className="home-lp-rank">{lpRankLabel(last)}<span>{last.lp} LP</span></div>
+      {history.length < 2 ? <p className="home-sub">The line starts with your next ranked solo game.</p> : (
+        <div className="home-sub">
+          {diff === 0 ? "Same as" : <><strong className={`lp-diff ${diff > 0 ? "is-up" : "is-down"}`}>{diff > 0 ? "+" : "−"}{Math.abs(diff)} LP</strong> since</>} {lpDay(history[0])}
+        </div>
+      )}
+      <LpLine history={history} />
+      <div className="home-lp-axis"><span>{history.length < 2 ? "" : lpDay(history[0])}</span><span>Now</span></div>
     </section>
   );
 }
@@ -282,23 +316,27 @@ function RecentGames({ offline, ownTier, history, goal, outcomes, tracked, recor
   );
 }
 
-export function Home({ offline, history, goal, outcomes, tracked, tier, ownTier, recordings, recordingFor, onReview, onWatch, onAll }: {
+export function Home({ offline, history, lp, goal, outcomes, tracked, tier, ownTier, recordings, recordingFor, onReview, onWatch, onAll }: {
   /** The client is not running: these are the last player's games. */
   offline: boolean;
   /** Your games, without the Practice Tool. */
   history: MatchHistoryEntry[];
+  /** Rank readings, oldest first. */
+  lp: LpEntry[];
   goal: GameGoal | null; outcomes: GoalOutcome[]; tracked: GameMistakes[]; tier: Tier; ownTier: Tier;
   recordings: Recording[]; recordingFor: (gameId: number) => Recording | undefined;
   onReview: (title: string, items: ReviewItem[]) => void; onWatch: (rec: Recording) => void; onAll: () => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const ranked = lp.length > 0;
   const sorted = useMemo(() => [...history].sort((a, b) => b.timestamp - a.timestamp), [history]);
   return (
     <div className="home">
       <div className="home-top">
         <NextGoal goal={goal} outcomes={outcomes} history={sorted} tracked={tracked} tier={tier} editing={editing} onEditing={setEditing} />
-        <PlayThese history={sorted} />
+        {ranked ? <LpCard history={lp} /> : <PlayThese history={sorted} row={false} />}
       </div>
+      {ranked && <PlayThese history={sorted} row />}
       <HabitCard tracked={tracked} recordings={recordings} goal={goal} outcomes={outcomes} history={sorted} tier={tier} onReview={onReview} />
       <RecentGames offline={offline} ownTier={ownTier} history={sorted} goal={goal} outcomes={outcomes} tracked={tracked} recordingFor={recordingFor}
         onReview={onReview} onWatch={onWatch} onAll={onAll} />

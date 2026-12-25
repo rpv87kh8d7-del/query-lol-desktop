@@ -507,7 +507,18 @@
 .lp-diff { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .lp-diff.is-up { color: var(--positive); }
 .lp-diff.is-down { color: var(--negative); }
-.lp-chart-svg { width: 100%; height: 90px; display: block; }
+.lp-line { position: relative; height: 150px; }
+.lp-band { position: absolute; left: 0; right: 0; box-sizing: border-box; border-radius: 8px; background: #19222c; background-clip: padding-box; }
+.lp-band + .lp-band { border-bottom: 3px solid transparent; }
+.lp-band.is-now { background-color: #2a2a22; }
+.lp-band span { position: absolute; top: 7px; left: 10px; font-size: 12px; line-height: 1.2; font-weight: 600; color: var(--text-secondary); }
+.lp-band.is-now span { color: var(--accent-gold-text); }
+.lp-band.is-right span { left: auto; right: 10px; }
+.lp-band.is-low span { top: auto; bottom: 7px; }
+.lp-plot { position: absolute; inset: 0 6px 0 2px; }
+.lp-plot svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.lp-plot path { fill: none; stroke: var(--accent-gold-text); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.lp-now { position: absolute; left: 100%; box-sizing: border-box; width: 17px; height: 17px; margin: -8.5px 0 0 -8.5px; border: 3px solid var(--bg-card); border-radius: 50%; background: var(--accent-gold-text); }
 .lp-chart-axis { display: flex; justify-content: space-between; gap: 12px; font-size: 11px; color: var(--text-muted); }
 
 /* Lobby Background: a hint of your most-played champion, kept faint so cards read. */

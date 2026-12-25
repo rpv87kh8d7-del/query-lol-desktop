@@ -2605,7 +2605,7 @@ function App() {
               )}
               <TiltGate history={playedHistory} />
               {page === "home" && (
-                <Home offline={offline} history={playedHistory} goal={state.game_goal} outcomes={state.goal_history} tracked={tracked} tier={compareTier} ownTier={ownTier}
+                <Home offline={offline} history={playedHistory} lp={state.lp_history} goal={state.game_goal} outcomes={state.goal_history} tracked={tracked} tier={compareTier} ownTier={ownTier}
                   recordings={recordings} recordingFor={recordingFor} onReview={startReview} onWatch={watch} onAll={() => setPage("games")} />
               )}
               {page === "progress" && <div className="lobby-grid">
@@ -3759,59 +3759,112 @@ function GoalResult({ outcome }: { outcome: GoalOutcome }) {
 
 // --- LP Chart ---
 
+const LP_TIERS = ["Iron", "Bronze", "Silver", "Gold", "Platinum", "Emerald", "Diamond"];
+/** Where Master starts on the scale below. */
+const LP_APEX = 2800;
+
 // Convert tier + rank + LP to absolute LP value for charting
 export function absoluteLp(tier: string, rank: string, lp: number): number {
   const tiers: Record<string, number> = {
     IRON: 0, BRONZE: 400, SILVER: 800, GOLD: 1200,
     PLATINUM: 1600, EMERALD: 2000, DIAMOND: 2400,
-    MASTER: 2800, GRANDMASTER: 3200, CHALLENGER: 3600,
+    // One LP ladder without divisions from here up.
+    MASTER: LP_APEX, GRANDMASTER: LP_APEX, CHALLENGER: LP_APEX,
   };
   const divisions: Record<string, number> = { IV: 0, III: 100, II: 200, I: 300 };
   const t = tiers[tier.toUpperCase()] ?? 1200;
-  const d = divisions[rank.toUpperCase()] ?? 0;
+  const d = t === LP_APEX ? 0 : divisions[rank.toUpperCase()] ?? 0;
   return t + d + lp;
 }
 
+export const lpRankLabel = (e: LpEntry) => /^(master|grandmaster|challenger)$/i.test(e.tier) ? titleCase(e.tier) : `${titleCase(e.tier)} ${e.rank}`;
+export const lpDiff = (history: LpEntry[]) => {
+  const [a, b] = [history[0], history[history.length - 1]];
+  return absoluteLp(b.tier, b.rank, b.lp) - absoluteLp(a.tier, a.rank, a.lp);
+};
+/** The day of a reading, e.g. "18 Dec". */
+export const lpDay = (e: LpEntry) => new Date(e.timestamp).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+
+/** The LP line over a band for each division it passed through. The band you
+ *  are in is gold. Fills the height it is given. */
+export function LpLine({ history }: { history: LpEntry[] }) {
+  const values = history.map(h => absoluteLp(h.tier, h.rank, h.lp));
+  const last = history[history.length - 1];
+  const now = values[values.length - 1];
+  const [min, max] = [Math.min(...values), Math.max(...values)];
+  // Whole tiers once the line has crossed too many divisions to label.
+  const step = max - min > 400 ? 400 : 100;
+  const floorOf = (v: number) => v >= LP_APEX ? LP_APEX : Math.floor(v / step) * step;
+  const topOf = (floor: number) => floor >= LP_APEX ? Infinity : floor + step;
+  // Some air, but never a sliver of a division that was not reached.
+  const air = Math.max((max - min) * 0.08, (40 - (max - min)) / 2);
+  const lo = Math.max(min - air, floorOf(min));
+  const hi = Math.min(max + air, topOf(floorOf(max)));
+  const y = (v: number) => (1 - (v - lo) / (hi - lo)) * 100;
+  const x = (i: number) => values.length < 2 ? 100 : (i / (values.length - 1)) * 100;
+  const points = values.map((v, i) => ({ x: x(i), y: y(v) }));
+
+  const bands: { floor: number; top: number; bottom: number }[] = [];
+  for (let f = floorOf(min); f <= max; f = topOf(f)) {
+    bands.push({ floor: f, top: y(Math.min(topOf(f), hi)), bottom: y(Math.max(f, lo)) });
+  }
+  const name = (floor: number) => floor === floorOf(now) && step === 100 ? lpRankLabel(last)
+    : floor >= LP_APEX ? "Master"
+    : LP_TIERS[Math.floor(floor / 400)] + (step === 100 ? ` ${["IV", "III", "II", "I"][(floor % 400) / 100]}` : "");
+  // The corner of the band the line stays furthest away from.
+  const corner = (b: { top: number; bottom: number }) => {
+    const room = ([right, low]: readonly [boolean, boolean]) => {
+      const at = low ? b.bottom - 6 : b.top + 6;
+      const near = points.filter(p => right ? p.x >= 65 : p.x <= 35);
+      return Math.min(...near.map(p => Math.abs(p.y - at)));
+    };
+    const corners: (readonly [boolean, boolean])[] = [[false, false], [true, true], [true, false], [false, true]];
+    return corners.reduce((best, c) => room(c) > room(best) + 1 ? c : best);
+  };
+
+  const line = points.map((p, i) => {
+    if (i === 0) return `M${p.x.toFixed(2)},${p.y.toFixed(2)}`;
+    const q = points[i - 1];
+    const m = ((p.x + q.x) / 2).toFixed(2);
+    return `C${m},${q.y.toFixed(2)} ${m},${p.y.toFixed(2)} ${p.x.toFixed(2)},${p.y.toFixed(2)}`;
+  }).join(" ");
+  const first = history[0];
+  return (
+    <div className="lp-line" role="img"
+      aria-label={`LP from ${lpRankLabel(first)} ${first.lp} LP on ${lpDay(first)} to ${lpRankLabel(last)} ${last.lp} LP now`}>
+      {bands.map(b => {
+        const [right, low] = corner(b);
+        return (
+          <div key={b.floor} className={`lp-band ${b.floor === floorOf(now) ? "is-now" : ""} ${right ? "is-right" : ""} ${low ? "is-low" : ""}`}
+            style={{ top: `${b.top}%`, height: `${b.bottom - b.top}%` }}>
+            {b.bottom - b.top >= 14 && <span>{name(b.floor)}</span>}
+          </div>
+        );
+      })}
+      <div className="lp-plot">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <path d={line} vectorEffect="non-scaling-stroke" />
+        </svg>
+        <span className="lp-now" style={{ top: `${y(now)}%` }} />
+      </div>
+    </div>
+  );
+}
+
 function LpChart({ history }: { history: LpEntry[] }) {
-  const width = 400;
-  const height = 90;
-  const pad = { top: 8, bottom: 4 };
-
-  const absLps = history.map(h => absoluteLp(h.tier, h.rank, h.lp));
-  const minLp = Math.min(...absLps) - 10;
-  const maxLp = Math.max(...absLps) + 10;
-  const range = Math.max(maxLp - minLp, 20);
-  const x = (i: number) => (i / Math.max(history.length - 1, 1)) * width;
-  const y = (abs: number) => pad.top + (1 - (abs - minLp) / range) * (height - pad.top - pad.bottom);
-
-  const line = absLps.map((v, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
-  const area = `${line} L${width},${height} L0,${height} Z`;
-
   const first = history[0];
   const last = history[history.length - 1];
-  const diff = absLps[absLps.length - 1] - absLps[0];
-  const rankLabel = (e: LpEntry) => `${titleCase(e.tier)} ${e.rank}`;
-
+  const diff = lpDiff(history);
   return (
     <section className="lp-chart-container q-card" aria-label="LP progress">
       <div className="q-section-head">
         <h3 className="q-label">LP progress</h3>
         <span className={`lp-diff ${diff >= 0 ? "is-up" : "is-down"}`}>{diff >= 0 ? "+" : "−"}{Math.abs(diff)} LP</span>
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="lp-chart-svg"
-        role="img" aria-label={`LP over the last ${history.length} games, from ${rankLabel(first)} ${first.lp} LP to ${rankLabel(last)} ${last.lp} LP`}>
-        <defs>
-          <linearGradient id="lpFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="var(--accent-gold)" stopOpacity="0.28" />
-            <stop offset="1" stopColor="var(--accent-gold)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <path d={area} fill="url(#lpFill)" />
-        <path d={line} fill="none" stroke="var(--accent-gold)" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-      </svg>
+      <LpLine history={history} />
       <div className="lp-chart-axis">
-        <span>{history.length} games ago · {rankLabel(first)} {first.lp} LP</span>
-        <span>Now · {rankLabel(last)} {last.lp} LP</span>
+        <span>{lpDay(first)} · {lpRankLabel(first)} {first.lp} LP</span>
+        <span>Now · {lpRankLabel(last)} {last.lp} LP</span>
       </div>
     </section>
   );

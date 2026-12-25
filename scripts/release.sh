@@ -55,4 +55,4 @@ git push origin main --follow-tags
 echo ""
 echo "Done! Release $TAG pushed."
 echo "GitHub Actions will build and create the release at:"
-echo "https://github.com/rpv87kh8d7-del/query-lol-desktop/releases/tag/$TAG"
+echo "https://github.com/rpv87kh8d7-del/fogchamp/releases/tag/$TAG"

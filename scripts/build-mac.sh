@@ -12,7 +12,7 @@
 
 set -euo pipefail
 
-REPO="rpv87kh8d7-del/query-lol-desktop"
+REPO="rpv87kh8d7-del/fogchamp"
 WORK="$HOME/FogChamp-build"
 
 say()  { printf '\n==> %s\n' "$*"; }

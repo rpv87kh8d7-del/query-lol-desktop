@@ -6,7 +6,7 @@
 
 ## Changes in this fork
 
-Current version: **0.29.0**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.29.1**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -20,7 +20,7 @@ Current version: **0.29.0**. The largest changes come first; see [Version histor
 8. **Smaller additions.** Rune pages named `Fog: Ahri vs Sylas`, a button to reapply the build in champ select, version and build number in Settings, and a log file (`%APPDATA%\app.fogchamp.desktop\logs\fogchamp.log`).
 9. **Pick advisor.** Suggests champions from the lane matchup, your mastery and what the team lacks, and says when a champion you know does better than the one you hover. Adapted from [victorcarmo2003's fork](https://github.com/victorcarmo2003/query-lol-desktop) (MIT).
 10. **Small stats box.** Your own numbers on screen during the game, without TAB: CS and gold per minute, KDA, kill participation, vision or your goal. Pick which, and where.
-11. **New home screen.** One goal for the next game, which champions to play, your most common mistake and your last games. It shows the last player's games when the client is not running, with a button to start League. The rest is under Games and Progress.
+11. **New home screen.** One goal for the next game, which champions to play, your LP graph, your most common mistake and your last games. It shows the last player's games when the client is not running, with a button to start League. The rest is under Games and Progress.
 12. **Short review.** Plays only the deaths and mistakes of a recording, one after the other, or the same mistake across games.
 13. **Recurring mistakes.** The app remembers what went wrong in each ranked or normal game it followed, and shows what keeps coming back. Dying with over 1,300 gold can now be a goal.
 14. **Copy for Claude.** A button on the post-game summary copies the game as text with a question, to paste into Claude or another AI for a short review. The app does the comparisons, nothing is sent automatically, and other players' names are left out.
@@ -49,6 +49,7 @@ Current version: **0.29.0**. The largest changes come first; see [Version histor
 
 | Version | Changes |
 |---|---|
+| **0.29.1** | LP graph on the home screen, with a band for each division |
 | **0.29.0** | New name and logo: FogChamp. Settings, notes and recordings are moved over at the first start; item sets are named `Ahri (FogChamp) · …`, rune pages `Fog: Ahri` |
 | **0.28.27** | LP won or lost at the top of the post-game screen; match history and LP are updated after pressing Back early |
 | **0.28.26** | Copy for Claude: marks deaths in the last 30 seconds, and points out more cases where gold and CS do not match |
