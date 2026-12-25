@@ -27,6 +27,8 @@ export interface MatchPromptInput {
 const ROLE_NAME: Record<RoleKey, string> = { TOP: "top", JUNGLE: "jungle", MIDDLE: "mid", BOTTOM: "bot", UTILITY: "support" };
 const CAT_NAME: Record<PgCat, string> = { combat: "combat", farming: "farming and objectives", vision: "vision", survival: "survival" };
 
+const OBJECTIVES = [["towers", "Towers"], ["inhibitors", "Inhibitors"], ["dragons", "Dragons"], ["grubs", "Void Grubs"], ["heralds", "Rift Herald"], ["barons", "Baron"]] as const;
+
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const signed = (n: number, digits = 0) => {
   const t = Math.abs(n).toFixed(digits);
@@ -78,7 +80,9 @@ export function matchPrompt({ stats, opponent, scores, mistakes, tier, goal, cha
   const section = (title: string, lines: string[]) => { if (lines.length) out.push("", `## ${title}`, ...lines); };
 
   out.push(
-    "Review my League of Legends game. Write one paragraph of 4 to 6 sentences: what went well, when the game turned for me, and what cost me most. End with one concrete thing to practise next game.",
+    `Review my League of Legends game. Write one paragraph of 4 to 6 sentences: ${team.is_winner
+      ? "what won it for me, when the game turned, and what could have cost me the game against a stronger team"
+      : "what went well, when the game turned for me, and what cost me most"}. End with one concrete thing to practise next game.`,
     "",
     "Rules:",
     "- Use only the facts below. The comparisons are already worked out, so do not recalculate them.",
@@ -132,11 +136,24 @@ export function matchPrompt({ stats, opponent, scores, mistakes, tier, goal, cha
     `- CS: ${signed(me.cs - opponent.cs)} for me; gold: ${signed(me.gold_earned - opponent.gold_earned)}; damage to champions: ${signed(me.total_damage - opponent.total_damage)}; vision score: ${signed(me.vision_score - opponent.vision_score)}`,
   ]);
 
-  section("By phase", (me.phase_stats ?? []).map(ph => {
+  // The start is in the name, "Late (25m+)". Per-minute numbers of a phase
+  // that only just began say nothing.
+  const phaseSecs = (name: string) => stats.game_duration_secs - Number(name.match(/\((\d+)/)?.[1] ?? 0) * 60;
+  section("By phase", (me.phase_stats ?? []).filter(ph => phaseSecs(ph.phase) >= 120).map(ph => {
     const o = opponent?.phase_stats?.find(x => x.phase === ph.phase);
     const theirs = o ? `; ${champion(opponent!.champion_id)}: ${o.cs_per_min != null ? `${o.cs_per_min.toFixed(1)} CS/min, ` : ""}${Math.round(o.gold_per_min)} gold/min` : "";
     return `- ${ph.phase}: ${ph.kills}/${ph.deaths}/${ph.assists}, ${ph.cs_per_min != null ? `${ph.cs_per_min.toFixed(1)} CS/min, ` : ""}${Math.round(ph.gold_per_min)} gold/min${theirs}`;
   }));
+
+  const theirs = stats.teams.find(t => t !== team);
+  const teamKills = (t: typeof team) => t.players.reduce((s, p) => s + p.kills, 0);
+  if (theirs) section("Teams (mine first, then the enemy)", [
+    `- Kills: ${teamKills(team)} to ${teamKills(theirs)}`,
+    ...OBJECTIVES.flatMap(([key, name]) => {
+      const own = team.objectives?.[key], other = theirs.objectives?.[key];
+      return own == null || other == null || (!role && own + other === 0) ? [] : [`- ${name}: ${own} to ${other}`];
+    }),
+  ]);
 
   const deaths = stats.death_events.filter(d => d.is_ally && d.champion_id === me.champion_id).map(d => d.game_time).sort((a, b) => a - b);
   section("Timeline (times and gold are approximate)", [

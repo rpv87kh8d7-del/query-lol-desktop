@@ -80,9 +80,6 @@ interface PostGamePlayer {
   is_mvp: boolean;
   items: number[];
   phase_stats: PhaseStats[];
-  /** 0 or missing when the client did not report them (older builds). */
-  spell1_id?: number;
-  spell2_id?: number;
   /** Damage to turrets, dragons, Baron, Herald and Grubs; heal and shield on allies. */
   objective_damage?: number;
   heal_shield?: number;
@@ -107,7 +104,12 @@ interface PostGameTeam {
   avg_gold: number;
   avg_cs: number;
   avg_vision: number;
+  /** Missing until the client has the match details. */
+  objectives?: TeamObjectives | null;
 }
+
+/** null where the client does not say. */
+type TeamObjectives = Record<"towers" | "inhibitors" | "dragons" | "grubs" | "heralds" | "barons", number | null>;
 
 interface GoldDiffPoint { game_time: number; gold_diff: number; }
 interface DeathImpact { game_time: number; summoner_name: string; champion_id: number; is_ally: boolean; gold_swing: number; }
@@ -1921,11 +1923,14 @@ function Tooltip({ children, content }: { children: React.ReactNode; content: Re
   useLayoutEffect(() => {
     if (!show || !boxRef.current || !anchor.current) return;
     const rect = anchor.current;
-    const needsFlip = rect.top - boxRef.current.getBoundingClientRect().height - 8 < 0;
-    if (needsFlip !== below) {
-      setBelow(needsFlip);
-      setPos({ x: rect.left + rect.width / 2, y: needsFlip ? rect.bottom : rect.top });
-    }
+    const box = boxRef.current;
+    const needsFlip = rect.top - box.offsetHeight - 8 < 0;
+    // Kept inside the window sideways too, for anchors near its edge.
+    const half = box.offsetWidth / 2 + 8;
+    const x = Math.max(half, Math.min(window.innerWidth - half, rect.left + rect.width / 2));
+    const y = needsFlip ? rect.bottom : rect.top;
+    setBelow(needsFlip);
+    setPos(p => p.x === x && p.y === y ? p : { x, y });
   }, [show, below, content]);
 
   return (
@@ -1937,6 +1942,15 @@ function Tooltip({ children, content }: { children: React.ReactNode; content: Re
         </div>
       )}
     </div>
+  );
+}
+
+/** A tooltip of a title and a sentence. */
+function Hint({ title, text, children }: { title: string; text: string; children: React.ReactNode }) {
+  return (
+    <Tooltip content={<div className="tt-item"><span className="tt-name">{title}</span><p className="tt-desc">{text}</p></div>}>
+      {children}
+    </Tooltip>
   );
 }
 
@@ -4059,9 +4073,12 @@ function LanePlanCard({ yourId, enemyId, counterWr, position, showPlan }: {
         <ChampionIcon championId={enemyId} size={20} />
         <span className="csel-lane-sum">{analysis.summary}</span>
         {tips.length > 0 && plan.length > 0 && (
-          <button type="button" className={`csel-note-add csel-tips-toggle ${view === "tips" ? "is-on" : ""}`}
-            onClick={() => setView(view === "tips" ? "plan" : "tips")}
-            title="Concrete advice for this matchup">{view === "tips" ? "Level plan" : `Tips (${tips.length})`}</button>
+            <Hint title={view === "tips" ? "Level plan" : "Matchup tips"} text={view === "tips"
+              ? "Back to the plan level by level: when you are stronger, and when to be careful."
+              : "How to play this lane: attack range, the enemy's key cooldowns, their healing, shields and crowd control, and what to buy against their damage."}>
+              <button type="button" className={`csel-note-add ${view === "tips" ? "is-on" : ""}`}
+                onClick={() => setView(view === "tips" ? "plan" : "tips")}>{view === "tips" ? "Level plan" : `Tips (${tips.length})`}</button>
+            </Hint>
         )}
         {showPlan && !note && !noteEditing && (
           <button type="button" className="csel-note-add" onClick={() => setNoteEditing(true)}
@@ -5486,20 +5503,56 @@ function scoreTone(score: number): "good" | "mid" | "bad" {
   return score >= 70 ? "good" : score >= 50 ? "mid" : "bad";
 }
 
-function ScoreRing({ score, rank, players }: { score: number; rank: number; players: number }) {
-  const r = 26, c = 2 * Math.PI * r;
+/** The client's own match history icons, one under the other in one image;
+ *  the number is the place in it. */
+const OBJECTIVE_SPRITE = "https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-match-history/global/default/right_icons_grub.png";
+const OBJECTIVES: [keyof TeamObjectives, string, number][] = [
+  ["towers", "Towers", 0], ["inhibitors", "Inhibitors", 1], ["dragons", "Dragons", 3], ["grubs", "Void Grubs", 6], ["heralds", "Rift Herald", 4], ["barons", "Baron", 2],
+];
+
+/** Without a place in the sprite: kills. */
+function ObjectiveIcon({ place }: { place?: number }) {
+  if (place != null) return <span className="pgh-obj-icon" aria-hidden="true" style={{ backgroundImage: `url(${OBJECTIVE_SPRITE})`, backgroundPositionY: `${-place * 24}px` }} />;
+  return (
+    <svg className="pgh-obj-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="#a69c88" strokeWidth="2.2" strokeLinecap="round">
+      <path d="M5 4l11.5 12.5M19 4L7.5 16.5M13.8 18.6l4.8-4.6M10.2 18.6L5.4 14M17 17l2.6 2.8M7 17l-2.6 2.8" />
+    </svg>
+  );
+}
+
+/** Kills and objectives of both teams. */
+function teamCounts(stats: PostGameStats, mine: PostGameTeam): { label: string; own: number; enemy: number; place?: number }[] {
+  const enemy = stats.teams.find(t => t !== mine);
+  if (!enemy) return [];
+  const kills = (t: PostGameTeam) => t.players.reduce((s, p) => s + p.kills, 0);
+  const out: ReturnType<typeof teamCounts> = [{ label: "Kills", own: kills(mine), enemy: kills(enemy) }];
+  // Only Summoner's Rift has dragons and the like; its players have a role.
+  const rift = mine.players.some(p => normalizeRoleKey(p.position || ""));
+  for (const [key, label, place] of OBJECTIVES) {
+    const own = mine.objectives?.[key], other = enemy.objectives?.[key];
+    if (own == null || other == null || (!rift && own + other === 0)) continue;
+    out.push({ label, own, enemy: other, place });
+  }
+  return out;
+}
+
+function ScoreRing({ score, rank, players, mvp }: { score: number; rank: number; players: number; mvp: boolean }) {
+  const r = 34, c = 2 * Math.PI * r;
   return (
     <div className={`pg-score pg-score-${scoreTone(score)}`}
       title="Overall score: your four category scores weighted by role, plus 5 for a win. 50 is the middle of the lobby.">
-      <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
-        <circle cx="32" cy="32" r={r} className="pg-score-track" />
-        <circle cx="32" cy="32" r={r} className="pg-score-arc" strokeDasharray={`${(score / 100) * c} ${c}`} transform="rotate(-90 32 32)" />
+      <svg width="76" height="76" viewBox="0 0 76 76" aria-hidden="true">
+        <circle cx="38" cy="38" r={r} className="pg-score-track" />
+        <circle cx="38" cy="38" r={r} className="pg-score-arc" strokeDasharray={`${(score / 100) * c} ${c}`} transform="rotate(-90 38 38)" />
       </svg>
-      <span className="pg-score-num">{score}</span>
-      <span className="pg-score-text">
-        <span className="pg-score-label">Score</span>
-        {rank > 0 && <span className="pg-score-rank">{ordinal(rank)} of {players}</span>}
-      </span>
+      <span className="pg-score-num">{score}<span className="pg-score-label">Score</span></span>
+      {rank > 0 && (
+        <span className="pg-score-text">
+          <span className="pg-score-label">Placement</span>
+          <span className="pg-score-rank">{ordinal(rank)} of {players}</span>
+          {mvp && <Badge tone="gold">MVP</Badge>}
+        </span>
+      )}
     </div>
   );
 }
@@ -5508,13 +5561,9 @@ function PostGameHero({ stats, local, localTeam, scores, mvp, goalOutcome }: {
   stats: PostGameStats; local: PostGamePlayer; localTeam: PostGameTeam; scores: PgScores | null; mvp: boolean; goalOutcome?: GoalOutcome;
 }) {
   const champ = useChampionName(local.champion_id);
-  const [, setRunes] = useState(0);
-  useEffect(() => { loadRuneData().then(() => setRunes(1)); }, []);
   const mins = Math.max(1, stats.game_duration_secs / 60);
   const clock = `${Math.floor(stats.game_duration_secs / 60)}:${String(stats.game_duration_secs % 60).padStart(2, "0")}`;
   const role = local.position ? POSITION_LABELS[local.position.toLowerCase()] || local.position : null;
-  const spells = [local.spell1_id ?? 0, local.spell2_id ?? 0].filter(id => SPELL_KEYS[id]);
-  const slots = [...local.items.slice(0, 6), ...Array(Math.max(0, 6 - local.items.length)).fill(0)];
   const kda = pgKda(local);
   const facts: { label: string; value: string; sub: string }[] = [
     { label: "KDA", value: `${local.kills} / ${local.deaths} / ${local.assists}`, sub: local.deaths === 0 ? "Perfect" : kda.toFixed(1) },
@@ -5534,23 +5583,18 @@ function PostGameHero({ stats, local, localTeam, scores, mvp, goalOutcome }: {
         <div className="pgh-titleline">
           <h2 className={`pg-outcome ${localTeam.is_winner ? "win" : "loss"}`}>{localTeam.is_winner ? "Victory" : "Defeat"}</h2>
           <span className="pg-outcome-meta">{[clock, champ?.name, role].filter(Boolean).join(" · ")}</span>
+          {goalOutcome && <GoalResult outcome={goalOutcome} />}
         </div>
-        <div className="pgh-loadout">
-          {(spells.length > 0 || (local.keystone_id ?? 0) > 0) && (
-            <span className="pgh-spells">
-              {spells.map(id => <img key={id} src={spellIconUrl(id)} alt={SPELL_NAMES[id]} title={SPELL_NAMES[id]} />)}
-              {(local.keystone_id ?? 0) > 0 && <span className="pgh-keystone"><RuneIcon id={local.keystone_id!} size={26} /></span>}
-            </span>
-          )}
-          <span className="pgh-items">
-            {slots.map((id, i) => id > 0
-              ? <span key={i} className="pgh-item"><ItemIcon id={id} size={30} /></span>
-              : <span key={i} className="pgh-item is-empty" />)}
-            {(local.trinket ?? 0) > 0 && <span className="pgh-item is-trinket"><ItemIcon id={local.trinket!} size={30} /></span>}
-          </span>
-        </div>
+        <dl className="pgh-objectives">
+          {teamCounts(stats, localTeam).map(o => (
+            <div key={o.label}>
+              <dt aria-label={o.label}><Hint title={o.label} text={`Your team ${o.own}, enemy team ${o.enemy}`}><ObjectiveIcon place={o.place} /></Hint></dt>
+              <dd><b>{o.own}</b><i>–</i><span>{o.enemy}</span></dd>
+            </div>
+          ))}
+        </dl>
       </div>
-      {scores && <ScoreRing score={scores.overall} rank={scores.rank} players={scores.players} />}
+      {scores && <ScoreRing score={scores.overall} rank={scores.rank} players={scores.players} mvp={mvp} />}
       <dl className="pgh-facts">
         {facts.map(f => (
           <div key={f.label}>
@@ -5559,12 +5603,6 @@ function PostGameHero({ stats, local, localTeam, scores, mvp, goalOutcome }: {
           </div>
         ))}
       </dl>
-      {(goalOutcome || mvp) && (
-        <span className="pgh-side">
-          {goalOutcome && <GoalResult outcome={goalOutcome} />}
-          {mvp && <span className="pg-outcome-badge"><Badge tone="gold">MVP of the game</Badge></span>}
-        </span>
-      )}
     </section>
   );
 }
@@ -5807,10 +5845,12 @@ function CopyForClaude({ text }: { text: () => string | null }) {
       <span className="pg-copy-note" role="status">
         {phase === "done" ? "Copied. Paste it into Claude or another AI." : phase === "failed" ? "Could not copy this game." : ""}
       </span>
-      <button className="q-btn q-btn-secondary pg-back" onClick={click}
-        title="Copies this game's numbers with a question for an AI. Other players' names are left out.">
-        {phase === "done" ? "Copied" : "Copy for Claude"}
-      </button>
+      <Hint title="Get this game reviewed" text="Copies your numbers from this game with a question. Paste it into Claude or another AI for a short review and one thing to practise. Other players' names are left out, and nothing is sent by the app.">
+        <button className="q-btn q-btn-secondary pg-back" onClick={click}>
+          {phase === "done" ? "Copied" : "Copy for Claude"}
+        </button>
+        <span className="pg-copy-help" aria-hidden="true">?</span>
+      </Hint>
     </div>
   );
 }

@@ -3199,7 +3199,7 @@ dependencies = [
 
 [[package]]
 name = "query-lol-desktop"
-version = "0.28.23"
+version = "0.28.24"
 dependencies = [
  "avassetwriter",
  "base64 0.22.1",

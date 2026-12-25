@@ -1125,15 +1125,14 @@
 }
 
 /* === Post-Game === */
-.postgame-layout { flex: 1; overflow-y: auto; animation: slideUp 0.3s ease; padding-bottom: 8px; }
+/* Room for the scrollbar, which would otherwise touch the cards. */
+.postgame-layout { flex: 1; overflow-y: auto; animation: slideUp 0.3s ease; padding: 0 12px 8px 0; }
 .postgame-title-row { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; }
 .pg-back { height: 34px; font-size: 12px; }
 .pg-outcome { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -.4px; line-height: 1; }
 .pg-outcome.win { color: var(--positive); }
 .pg-outcome.loss { color: var(--negative); }
 .pg-outcome-meta { font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-/* Goal result and MVP badge sit together at the right end of the outcome row. */
-.pg-outcome-badge .q-badge { height: 26px; padding: 0 10px; font-size: 12px; }
 .pg-note { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 10px 16px; margin-bottom: 12px; }
 .pg-note .q-label { display: block; margin-bottom: 4px; }
 .pg-note-body { margin: 0; font-size: 13px; color: var(--text-primary); white-space: pre-line; }
@@ -1216,6 +1215,12 @@
 /* --- Post-game A+ (fork): hero, score, performance overview, cards --- */
 .pg-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .pg-copy { display: flex; align-items: center; gap: 12px; }
+.pg-copy .tt-wrap { align-items: center; gap: 8px; }
+.pg-copy-help {
+  display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; cursor: help;
+  border: 1px solid var(--border-strong); color: var(--text-secondary); font-size: 12px; font-weight: 700;
+}
+.pg-copy .tt-wrap:hover .pg-copy-help { color: var(--accent-gold-text); border-color: var(--accent-gold-line); }
 .pg-copy-note { font-size: 12px; color: var(--text-secondary); }
 .pgh {
   display: flex; flex-wrap: wrap; align-items: center; gap: 18px 24px; margin-bottom: 16px;
@@ -1231,33 +1236,32 @@
 }
 .pgh-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .pgh-titleline { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.pgh-titleline .pg-goal { align-self: center; }
 .pgh .pg-outcome { font-size: 34px; }
-.pgh-loadout { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.pgh-spells { display: flex; align-items: center; gap: 4px; padding-right: 10px; border-right: 1px solid var(--border-strong); }
-.pgh-spells img { width: 26px; height: 26px; border-radius: 6px; display: block; }
-.pgh-keystone { display: flex; width: 26px; height: 26px; border-radius: 50%; overflow: hidden; background: var(--surface-sunken); }
-.pgh-keystone img { width: 26px !important; height: 26px !important; display: block; }
-.pgh-items { display: flex; gap: 4px; }
-.pgh-item { width: 30px; height: 30px; border-radius: 6px; overflow: hidden; background: var(--surface-sunken); flex: none; }
-.pgh-item img { display: block; }
-.pgh-item.is-empty { background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); }
-.pgh-item.is-trinket { border-radius: 50%; margin-left: 4px; }
+/* Objectives: a neutral icon, your team's count in blue, the enemy's in red. */
+.pgh-objectives { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; }
+.pgh-objectives > div { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.pgh-obj-icon { display: block; width: 24px; height: 24px; background-size: 24px auto; background-repeat: no-repeat; }
+.pgh-objectives dd { margin: 0; display: flex; align-items: baseline; gap: 4px; font-size: 16px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.pgh-objectives dd b { color: var(--ally); }
+.pgh-objectives dd span { color: var(--enemy); }
+.pgh-objectives dd i { font-style: normal; font-weight: 500; color: var(--text-muted); }
 .pgh-facts { display: grid; grid-template-columns: repeat(3, minmax(92px, auto)); gap: 10px 24px; margin: 0; }
 .pgh-facts dt { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
 .pgh-facts dd { margin: 2px 0 0; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pgh-facts dd span { margin-left: 6px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
-.pgh-side { margin-left: auto; display: inline-flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 
 .pg-score { position: relative; display: flex; align-items: center; gap: 10px; flex: none; }
 .pg-score svg { display: block; }
 .pg-score-track { fill: none; stroke: var(--surface-3); stroke-width: 6; }
 .pg-score-arc { fill: none; stroke-width: 6; stroke-linecap: round; transition: stroke-dasharray .6s ease; }
 .pg-score-num {
-  position: absolute; left: 0; top: 0; width: 64px; height: 64px; display: flex; align-items: center; justify-content: center;
-  font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums;
+  position: absolute; left: 0; top: 0; width: 76px; height: 76px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  font-size: 24px; line-height: 1; font-weight: 800; font-variant-numeric: tabular-nums;
 }
-.pg-score-text { display: flex; flex-direction: column; gap: 2px; }
+.pg-score-text { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
 .pg-score-label { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.pg-score-num .pg-score-label { font-size: 9.5px; }
 .pg-score-rank { font-size: 15px; font-weight: 700; white-space: nowrap; }
 .pg-score-good .pg-score-arc { stroke: var(--positive); } .pg-score-good .pg-score-num { color: var(--positive); }
 .pg-score-mid .pg-score-arc { stroke: var(--accent-gold); } .pg-score-mid .pg-score-num { color: var(--accent-gold-text); }
@@ -1572,7 +1576,7 @@
 /* Tooltips */
 .tt-box {
   background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 10px;
-  padding: 10px 12px; max-width: 280px; box-shadow: 0 12px 32px rgba(0,0,0,.5);
+  padding: 10px 12px; width: max-content; max-width: 280px; box-shadow: 0 12px 32px rgba(0,0,0,.5);
 }
 .tt-name { font-size: 13px; color: var(--accent-gold-text); }
 .tt-gold { font-size: 11px; color: var(--accent-gold-text); }

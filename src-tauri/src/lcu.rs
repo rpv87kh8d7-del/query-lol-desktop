@@ -870,8 +870,6 @@ pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameSta
                         is_mvp: false,
                         items,
                         phase_stats: vec![],
-                        spell1_id: rp.get("spell1Id").and_then(|v| v.as_i64()).unwrap_or(0),
-                        spell2_id: rp.get("spell2Id").and_then(|v| v.as_i64()).unwrap_or(0),
                         keystone_id: stat_i64(stats, &["PERK0", "perk0"]),
                         trinket,
                         objective_damage: stat_i64(stats, &["TOTAL_DAMAGE_DEALT_TO_OBJECTIVES", "DAMAGE_DEALT_TO_OBJECTIVES", "damageDealtToObjectives"]),
@@ -917,6 +915,7 @@ pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameSta
             teams.push(PostGameTeam {
                 is_winner, players,
                 avg_damage, avg_gold, avg_cs, avg_vision,
+                objectives: None,
             });
         }
     }
@@ -1553,8 +1552,6 @@ pub async fn get_match_details(creds: &LcuCredentials, game_id: i64) -> Result<P
                 is_mvp: false,
                 items,
                 phase_stats: vec![],
-                spell1_id: p.get("spell1Id").and_then(|v| v.as_i64()).unwrap_or(0),
-                spell2_id: p.get("spell2Id").and_then(|v| v.as_i64()).unwrap_or(0),
                 keystone_id: stat_i64(stats, &["perk0"]),
                 trinket,
                 objective_damage: stat_i64(stats, &["damageDealtToObjectives"]),
@@ -1599,8 +1596,10 @@ pub async fn get_match_details(creds: &LcuCredentials, game_id: i64) -> Result<P
             avg_cs: players.iter().map(|p| p.cs).sum::<i64>() / count,
             avg_vision: players.iter().map(|p| p.vision_score).sum::<i64>() / count,
             players,
+            objectives: None,
         });
     }
+    apply_objectives(&mut teams, team_objectives(&raw));
 
     // Sort teams: winning team first
     teams.sort_by(|a, b| b.is_winner.cmp(&a.is_winner));
@@ -1615,8 +1614,36 @@ pub async fn get_match_details(creds: &LcuCredentials, game_id: i64) -> Result<P
     Ok(out)
 }
 
-/// What a match's own timeline gives the post-game summary.
+/// Objectives per team from the match details, with whether the team won.
+fn team_objectives(raw: &serde_json::Value) -> Vec<(bool, TeamObjectives)> {
+    let Some(teams) = raw.get("teams").and_then(|t| t.as_array()) else { return vec![] };
+    teams.iter().map(|t| {
+        let n = |key: &str| t.get(key).and_then(|v| v.as_i64());
+        (t.get("win").and_then(|v| v.as_str()) == Some("Win"), TeamObjectives {
+            towers: n("towerKills"),
+            inhibitors: n("inhibitorKills"),
+            dragons: n("dragonKills"),
+            grubs: n("hordeKills"),
+            heralds: n("riftHeraldKills"),
+            barons: n("baronKills"),
+        })
+    }).collect()
+}
+
+/// Matched on who won, as the end-of-game block is read without team ids. So
+/// only for two teams with one winner.
+fn apply_objectives(teams: &mut [PostGameTeam], objectives: Vec<(bool, TeamObjectives)>) {
+    if objectives.len() != 2 || objectives[0].0 == objectives[1].0 { return; }
+    for (won, o) in objectives {
+        if let Some(t) = teams.iter_mut().find(|t| t.is_winner == won) {
+            t.objectives = Some(o);
+        }
+    }
+}
+
+/// What a match's details and timeline give the post-game summary.
 pub struct MatchTimeline {
+    pub objectives: Vec<(bool, TeamObjectives)>,
     pub gold: Vec<GoldDiffPoint>,
     pub deaths: Vec<DeathImpact>,
     /// (name, puuid, phases) per player.
@@ -1628,6 +1655,10 @@ impl MatchTimeline {
     /// of the items held, as the game reports nobody else's gold. A phase keeps
     /// its live CS when the timeline has none.
     pub fn apply_to(self, stats: &mut PostGameStats) {
+        // Filled in already when the details were read directly.
+        if !self.objectives.is_empty() {
+            apply_objectives(&mut stats.teams, self.objectives);
+        }
         for p in stats.teams.iter_mut().flat_map(|t| t.players.iter_mut()) {
             let found = self.phases.iter()
                 .find(|(_, puuid, _)| !puuid.is_empty() && *puuid == p.puuid)
@@ -1776,7 +1807,9 @@ pub async fn get_gold_timeline_for_game(
         .map_err(|e| format!("Failed to parse match for timeline: {}", e))?;
 
     let parts = map_match_participants(creds, &raw).await;
-    get_match_timeline(creds, game_id, &parts).await
+    let mut timeline = get_match_timeline(creds, game_id, &parts).await?;
+    timeline.objectives = team_objectives(&raw);
+    Ok(timeline)
 }
 
 /// Fetch the gold-diff timeline and death markers for a past match.
@@ -1884,7 +1917,7 @@ pub async fn get_match_timeline(
         .collect();
     let has_cs = phases.iter().any(|(_, _, p)| p.iter().any(|p| p.cs_per_min.is_some()));
     info!("Match timeline {}: {} frames, {} deaths, creep scores: {}", game_id, timeline.len(), death_events.len(), has_cs);
-    Ok(MatchTimeline { gold: timeline, deaths: death_events, phases })
+    Ok(MatchTimeline { objectives: vec![], gold: timeline, deaths: death_events, phases })
 }
 
 /// Get the current queue ID from the gameflow session.
@@ -3152,6 +3185,26 @@ mod find_local_tests {
 mod live_data_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn objectives_go_to_the_right_team() {
+        let raw = json!({ "teams": [
+            { "teamId": 100, "win": "Fail", "towerKills": 2, "dragonKills": 1 },
+            { "teamId": 200, "win": "Win", "towerKills": 9, "dragonKills": 3, "hordeKills": 6 },
+        ] });
+        let mut teams = vec![PostGameTeam { is_winner: true, ..Default::default() }, PostGameTeam::default()];
+        apply_objectives(&mut teams, team_objectives(&raw));
+        let (won, lost) = (teams[0].objectives.clone().unwrap(), teams[1].objectives.clone().unwrap());
+        assert_eq!((won.towers, won.dragons, won.grubs), (Some(9), Some(3), Some(6)));
+        // Not reported is not the same as none.
+        assert_eq!((lost.towers, lost.dragons, lost.grubs), (Some(2), Some(1), None));
+
+        // A remake has no winner: better nothing than the wrong team's.
+        let raw = json!({ "teams": [{ "win": "Fail", "towerKills": 1 }, { "win": "Fail" }] });
+        let mut teams = vec![PostGameTeam::default(), PostGameTeam::default()];
+        apply_objectives(&mut teams, team_objectives(&raw));
+        assert!(teams.iter().all(|t| t.objectives.is_none()));
+    }
 
     fn player(name: &str, champion_id: i64) -> LiveGamePlayer {
         serde_json::from_value(json!({

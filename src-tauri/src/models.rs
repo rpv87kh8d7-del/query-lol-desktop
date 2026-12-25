@@ -193,6 +193,20 @@ pub struct PostGameTeam {
     pub avg_gold: i64,
     pub avg_cs: i64,
     pub avg_vision: i64,
+    /// From the match details, a few seconds after the game.
+    #[serde(default)]
+    pub objectives: Option<TeamObjectives>,
+}
+
+/// What a team took. None where the client does not say.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TeamObjectives {
+    pub towers: Option<i64>,
+    pub inhibitors: Option<i64>,
+    pub dragons: Option<i64>,
+    pub grubs: Option<i64>,
+    pub heralds: Option<i64>,
+    pub barons: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -235,12 +249,7 @@ pub struct PostGamePlayer {
     pub is_mvp: bool,
     pub items: Vec<i64>,
     pub phase_stats: Vec<PhaseStats>,
-    /// Summoner spells, keystone rune and trinket, for the post-game hero.
-    /// 0 when the client did not report them.
-    #[serde(default)]
-    pub spell1_id: i64,
-    #[serde(default)]
-    pub spell2_id: i64,
+    /// Keystone rune and trinket, 0 when the client did not report them.
     #[serde(default)]
     pub keystone_id: i64,
     #[serde(default)]

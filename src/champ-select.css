@@ -247,7 +247,8 @@
 .csel-hero-rec { font-size: 12px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* ==== Matchup tips (fork) ==== */
-.csel-tips-toggle.is-on { color: var(--accent-gold-text); border-color: var(--accent-gold-line); }
+.csel-lane-head .tt-wrap { flex: none; }
+.csel-note-add.is-on { color: var(--accent-gold-text); border-color: var(--accent-gold-line); }
 .csel-tips {
   list-style: none; margin: 0; padding: 0;
   display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
