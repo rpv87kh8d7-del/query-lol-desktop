@@ -961,9 +961,10 @@
 }
 .perf-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px;
 }
+@media (max-width: 1100px) { .perf-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .perf-tile {
   padding: 10px 12px;
   background: rgba(0, 0, 0, 0.22);
@@ -1041,29 +1042,6 @@
 .perf-overflow-right { right: -12px; color: var(--positive); }
 .perf-overflow-left  { left: -12px; color: var(--negative); }
 
-/* Per-phase mini row (Early / Mid / Late) */
-.perf-phase-row {
-  display: grid; grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px dashed rgba(74, 85, 104, 0.35);
-}
-.perf-phase-cell {
-  display: flex; align-items: center; justify-content: center; gap: 4px;
-  padding: 2px 4px;
-  background: rgba(255, 255, 255, 0.03);
-  border-radius: 4px;
-}
-.perf-phase-tag {
-  font-size: 9px; font-weight: 800; color: var(--accent-gold);
-  letter-spacing: 0.5px; opacity: 0.85;
-}
-.perf-phase-val {
-  font-size: 11px; font-weight: 700; color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
 /* === Gold Diff Timeline === */
 .gold-timeline-panel {
   margin-top: 16px; padding: 14px 16px;
@@ -1111,6 +1089,7 @@
   font-size: 10px; color: var(--text-secondary); font-variant-numeric: tabular-nums;
 }
 .dprof-legend-item { display: flex; align-items: center; gap: 5px; }
+.dprof-legend-item small { font-size: inherit; color: var(--text-primary); }
 .dprof-legend-item i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
 .dprof-resists { display: flex; gap: 22px; margin-top: 12px; flex-wrap: wrap; }
 .dprof-resist {

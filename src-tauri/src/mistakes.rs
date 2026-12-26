@@ -130,7 +130,7 @@ fn unspent_gold(trace: &[TraceSample], deaths: &[f64], out: &mut Vec<Mistake>) {
             time: d,
             kind: "unspent_gold".into(),
             title: format!("Died with {g} gold unspent"),
-            detail: "Gold in your pocket does nothing in a fight".into(),
+            detail: String::new(),
             takeaway: format!("Back and spend before fighting: you died at {} holding {g} gold.", clock(d)),
             // 13 at the threshold, growing with the gold: 2,500 held is
             // worse than an early death.
@@ -331,6 +331,7 @@ mod tests {
             "time": 1.0, "kind": "quick_death", "title": "t", "detail": detail, "takeaway": "a", "severity": 1.0
         })).unwrap().detail;
         assert_eq!(saved("Walked back into the same fight"), "");
+        assert_eq!(saved("Gold in your pocket does nothing in a fight"), "");
         assert_eq!(saved("You respawned at 2:30"), "You respawned at 2:30");
     }
 

@@ -7,7 +7,7 @@ import { Home, weekLp } from "./Home";
 import { matchPrompt } from "./matchPrompt";
 import { settleTeam } from "./roles";
 import { isApex, lpChange, type LpChange } from "./lp";
-import { trackedGames, type GameMistakes, type ReviewItem } from "./habits";
+import { mistakesByTime, trackedGames, type GameMistakes, type ReviewItem } from "./habits";
 import { useRecordings, RecordingCard, RecordingPlayer, RecordingsLibrary, RecordingNotice, RecIndicator, WatchPill, fmtClock as fmtGameClock, type Recording, type ChampionMap, type RecordingStatus, type Mistake } from "./recordings";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import "./App.css";
@@ -362,6 +362,8 @@ interface AppState {
   mini_stats: MiniStat[];
   mini_position: string;
   overlay_position: string;
+  /** macOS: the permission for reading TAB is missing. */
+  overlay_blocked: boolean;
   recording_supported: boolean;
   recording_permission: boolean;
   recording: RecordingStatus;
@@ -2266,6 +2268,9 @@ function SettingsMenu({ state }: { state: AppState }) {
               <Select label="Overlay position" value={state.overlay_position} options={OVERLAY_POSITIONS}
                 onChange={(position) => set("set_overlay_position", { position })} />
             </div>
+            {state.overlay_blocked && state.overlay_position !== "off" && (
+              <p className="settings-note">macOS does not let FogChamp see TAB. Press Allow TAB on Home.</p>
+            )}
             <Toggle label="Small stats box" hint="Your own numbers, without holding TAB"
               checked={state.live_stats} onChange={() => set("set_live_stats", { enabled: !state.live_stats })} />
             {state.live_stats && (
@@ -2396,7 +2401,7 @@ function App() {
     draft: null, ranked: null, lp_history: [], ban_suggestions: [], prediction: null,
     match_history: [], live_game: null, post_game: null,
     game_mode: "classic", aram_bench: [], advice: null, ban_phase_active: false,
-    auto_apply: true, tts_enabled: false, cue_volume: 100, video_encoder: "auto", gpu_encoder_failed: false, record_games: false, match_found_notify: true, close_to_tray: true, live_stats: true, mini_stats: ["cs_min", "gold_min"], mini_position: "same", overlay_position: "top-left", recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", compare_rank: "own", flash_key_detected: null,
+    auto_apply: true, tts_enabled: false, cue_volume: 100, video_encoder: "auto", gpu_encoder_failed: false, record_games: false, match_found_notify: true, close_to_tray: true, live_stats: true, mini_stats: ["cs_min", "gold_min"], mini_position: "same", overlay_position: "top-left", overlay_blocked: false, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", compare_rank: "own", flash_key_detected: null,
     game_goal: null, goal_history: [], mistake_history: [], team_items: null, overlay_scale: 1, overlay_opacity: 0.9,
   });
   const [runesLoaded, setRunesLoaded] = useState(false);
@@ -2603,6 +2608,7 @@ function App() {
                   <StartLeague onError={showError} />
                 </div>
               )}
+              {page === "home" && state.overlay_blocked && state.overlay_position !== "off" && <OverlayBlocked onError={showError} />}
               <TiltGate history={playedHistory} />
               {page === "home" && (
                 <Home offline={offline} history={playedHistory} lp={state.lp_history} goal={state.game_goal} outcomes={state.goal_history} tracked={tracked} tier={compareTier} ownTier={ownTier}
@@ -4941,49 +4947,49 @@ function ChampionStatsBar({ history, filter, onFilter }: {
   );
 }
 
+/** macOS: the TAB overlay cannot work until the user allows it. */
+function OverlayBlocked({ onError }: { onError: (e: string) => void }) {
+  const [asked, setAsked] = useState(false);
+  return (
+    <div className="offline-bar" role="status">
+      <span>{asked ? "Turn on FogChamp in the list that opened. This goes away by itself when it works."
+        : "The TAB overlay is off: macOS does not let FogChamp see that you hold TAB."}</span>
+      <button type="button" className="q-btn q-btn-primary" onClick={() => {
+        setAsked(true);
+        invoke("allow_overlay_keys").catch(e => onError(String(e)));
+      }}>{asked ? "Open again" : "Allow TAB"}</button>
+    </div>
+  );
+}
+
 // --- Post Game View ---
 
 const POS_ORDER: Record<string, number> = {
   TOP: 0, JUNGLE: 1, MIDDLE: 2, MID: 2, BOTTOM: 3, ADC: 3, UTILITY: 4, SUPPORT: 4,
 };
 
-// --- Unified performance panel: vs-elo comparison + phase trend in one ---
-function PerformancePanel({ player, duration, tier, phases }: {
+// --- Your numbers against the average of a rank ---
+function PerformancePanel({ player, duration, tier }: {
   player: PostGamePlayer;
   duration: number;
   tier: Tier;
-  phases: PhaseStats[];
 }) {
   const bench = benchmark(tier, normalizeRoleKey(player.position || ""));
   const roleLabel = (player.position || "").toUpperCase() || "ALL ROLES";
   const mins = Math.max(duration / 60, 1);
-
-  // Per-phase derived series (used in tiles where data is available)
-  const phaseLabels = phases.map(p => p.phase);
-  const phaseKda = phases.map(p => p.deaths === 0 ? p.kills + p.assists : (p.kills + p.assists) / p.deaths);
-  // All or nothing: a gap would put the values under the wrong phase.
-  const phaseCs = phases.every(p => p.cs_per_min != null) ? phases.map(p => p.cs_per_min ?? 0) : undefined;
-  const phaseGold = phases.map(p => p.gold_per_min);
-  const phaseKDAStr = phases.map(p => `${p.kills}/${p.deaths}/${p.assists}`);
 
   type Tile = {
     label: string;
     value: number;
     avg: number;
     fmt: (v: number) => string;
-    phaseValues?: number[];
-    phaseFmt?: (v: number) => string;
-    phaseLabelOverride?: string[];
   };
 
   const tiles: Tile[] = [
     { label: "KDA", value: player.deaths === 0 ? (player.kills + player.assists) : (player.kills + player.assists) / player.deaths,
-      avg: bench.kda, fmt: v => v.toFixed(1),
-      phaseValues: phaseKda, phaseFmt: v => v.toFixed(1), phaseLabelOverride: phaseKDAStr },
-    { label: "CS/min", value: player.cs / mins, avg: bench.cs_min, fmt: v => v.toFixed(1),
-      phaseValues: phaseCs, phaseFmt: v => v.toFixed(1) },
-    { label: "Gold/min", value: player.gold_earned / mins, avg: bench.gold_min, fmt: v => Math.round(v).toString(),
-      phaseValues: phaseGold, phaseFmt: v => Math.round(v).toString() },
+      avg: bench.kda, fmt: v => v.toFixed(1) },
+    { label: "CS/min", value: player.cs / mins, avg: bench.cs_min, fmt: v => v.toFixed(1) },
+    { label: "Gold/min", value: player.gold_earned / mins, avg: bench.gold_min, fmt: v => Math.round(v).toString() },
     { label: "Vision/min", value: player.vision_score / mins, avg: bench.vision_min, fmt: v => v.toFixed(2) },
     { label: "DMG share", value: player.damage_share, avg: bench.dmg_share, fmt: v => `${(v * 100).toFixed(0)}%` },
     { label: "KP", value: player.kill_participation, avg: bench.kp, fmt: v => `${(v * 100).toFixed(0)}%` },
@@ -5035,20 +5041,6 @@ function PerformancePanel({ player, duration, tier, phases }: {
                 <span className="perf-tile-avg">avg {t.fmt(t.avg)}</span>
               </div>
               {renderBar(diff, cls)}
-              {t.phaseValues && phaseLabels.length > 0 && (
-                <div className="perf-phase-row">
-                  {t.phaseValues.map((v, pi) => {
-                    const label = phaseLabels[pi]?.charAt(0) ?? "";
-                    const display = t.phaseLabelOverride ? t.phaseLabelOverride[pi] : t.phaseFmt!(v);
-                    return (
-                      <div key={pi} className="perf-phase-cell" title={phaseLabels[pi]}>
-                        <span className="perf-phase-tag">{label}</span>
-                        <span className="perf-phase-val">{display}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
             </div>
           );
         })}
@@ -5092,9 +5084,9 @@ function GoldDiffTimeline({ timeline, deaths, duration, onDeath }: {
   if (timeline.length < 3) return null;
 
   const width = 600;
-  const height = 120;
+  const height = 146;
   // Left pad fits a "-4.1k" axis label, right pad the win-probability labels.
-  const pad = { top: 10, bottom: 20, left: 44, right: 32 };
+  const pad = { top: 10, bottom: 46, left: 44, right: 32 };
   const w = width - pad.left - pad.right;
   const h = height - pad.top - pad.bottom;
 
@@ -5121,6 +5113,18 @@ function GoldDiffTimeline({ timeline, deaths, duration, onDeath }: {
   const peakDeficit = Math.min(...timeline.map(p => p.gold_diff), 0);
   const finalProb = estimateWinProbability(finalDiff, timeline[timeline.length - 1].game_time, 0, 0, false, false);
 
+  // Deaths in two rows under the plot, the enemy's first. Those too close to
+  // tell apart are one marker with their number.
+  const marks = [false, true].flatMap(ally => {
+    const row: { ally: boolean; deaths: DeathImpact[] }[] = [];
+    for (const d of deaths.filter(x => x.is_ally === ally).sort((a, b) => a.game_time - b.game_time)) {
+      const last = row[row.length - 1];
+      if (last && toX(d.game_time) - toX(last.deaths[0].game_time) < 11) last.deaths.push(d);
+      else row.push({ ally, deaths: [d] });
+    }
+    return row;
+  }).map(m => ({ ...m, y: pad.top + h + (m.ally ? 23 : 11), x: toX(m.deaths[0].game_time) }));
+
   const hitSlot = w / Math.max(timeline.length - 1, 1);
 
   // Resolve the hovered target into everything the readout needs to draw.
@@ -5137,12 +5141,12 @@ function GoldDiffTimeline({ timeline, deaths, duration, onDeath }: {
       dotY = toY(p.gold_diff);
       label = `${fmtClock(p.game_time)} · ${fmtGoldExact(p.gold_diff)} · ${Math.round(prob * 100)}% win`;
     } else {
-      const d = deaths[hover.idx];
-      if (!d) return null;
-      x = toX(d.game_time);
+      const m = marks[hover.idx];
+      if (!m) return null;
+      x = m.x;
       dotY = null;
-      const who = champs[d.champion_id]?.name || d.summoner_name;
-      label = `${fmtClock(d.game_time)} · ${who} · ${fmtGoldExact(d.gold_swing)}`;
+      const who = m.deaths.map(d => champs[d.champion_id]?.name || d.summoner_name).join(", ");
+      label = `${fmtClock(m.deaths[0].game_time)} · ${who} · ${fmtGoldExact(m.deaths.reduce((g, d) => g + d.gold_swing, 0))}`;
     }
     // ~4.6px per char at fontSize 8.5, plus padding, clamped inside the plot.
     const boxW = Math.min(Math.max(label.length * 4.6 + 12, 80), w);
@@ -5166,7 +5170,7 @@ function GoldDiffTimeline({ timeline, deaths, duration, onDeath }: {
             <b className="gt-neg">{fmtGold(peakDeficit)}</b>
           </span>
           <span className="gt-stat">
-            <span className="gt-stat-label">Win</span>
+            <span className="gt-stat-label">Win chance (dashed)</span>
             <b className="gt-prob">{Math.round(finalProb * 100)}%</b>
           </span>
         </div>
@@ -5203,8 +5207,8 @@ function GoldDiffTimeline({ timeline, deaths, duration, onDeath }: {
         {/* 50% reference line */}
         <line x1={pad.left} x2={width - pad.right} y1={toYProb(0.5)} y2={toYProb(0.5)} stroke="var(--accent-gold)" strokeWidth="0.5" opacity="0.2" strokeDasharray="2,4" />
         {/* Win prob axis labels */}
-        <text x={width - pad.right + 4} y={toYProb(0.5) + 3} fontSize="7" fill="var(--accent-gold)" opacity="0.5">50%</text>
-        <text x={width - pad.right + 4} y={pad.top + 4} fontSize="7" fill="var(--accent-gold)" opacity="0.5">Win</text>
+        <text x={width - pad.right + 4} y={toYProb(0.5) + 3} fontSize="8" fill="var(--accent-gold-text)">50%</text>
+        <text x={width - pad.right + 4} y={pad.top + 4} fontSize="8" fill="var(--accent-gold-text)">100%</text>
 
         {/* Per-frame hover targets. Rendered before the death markers so those
             win the pointer where they overlap. */}
@@ -5215,16 +5219,20 @@ function GoldDiffTimeline({ timeline, deaths, duration, onDeath }: {
         ))}
 
         {/* Death markers */}
-        {deaths.map((d, i) => (
-          <circle key={i} cx={toX(d.game_time)} cy={toY(0)}
-            r={hover?.kind === "death" && hover.idx === i ? 4.5 : 3}
-            fill={d.is_ally ? "var(--accent-red)" : "var(--accent-blue)"}
-            opacity={hover?.kind === "death" && hover.idx === i ? 1 : 0.7}
-            pointerEvents="all"
-            style={onDeath ? { cursor: "pointer" } : undefined}
-            onClick={onDeath ? () => onDeath(d.game_time) : undefined}
-            onMouseEnter={() => setHover({ kind: "death", idx: i })} />
+        {([["Kills", 11, "var(--accent-blue)"], ["Deaths", 23, "var(--accent-red)"]] as const).map(([name, dy, color]) => (
+          <text key={name} x={pad.left - 6} y={pad.top + h + dy + 3} textAnchor="end" fontSize="8" fill={color}>{name}</text>
         ))}
+        {marks.map((m, i) => {
+          const on = hover?.kind === "death" && hover.idx === i;
+          return (
+            <g key={i} pointerEvents="all" style={onDeath ? { cursor: "pointer" } : undefined}
+              onClick={onDeath ? () => onDeath(m.deaths[0].game_time) : undefined}
+              onMouseEnter={() => setHover({ kind: "death", idx: i })}>
+              <circle cx={m.x} cy={m.y} r={(m.deaths.length > 1 ? 5 : 3) + (on ? 0.8 : 0)} fill={m.ally ? "var(--accent-red)" : "var(--accent-blue)"} />
+              {m.deaths.length > 1 && <text x={m.x} y={m.y + 2.6} textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#0a0e13">{m.deaths.length}</text>}
+            </g>
+          );
+        })}
 
         {/* Hover readout: crosshair + value box. pointerEvents none so it never
             steals the pointer from the targets underneath. */}
@@ -5243,7 +5251,7 @@ function GoldDiffTimeline({ timeline, deaths, duration, onDeath }: {
         )}
 
         {/* Time labels */}
-        {[5, 10, 15, 20, 25, 30, 35, 40].filter(m => m * 60 < maxTime).map(m => (
+        {[5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60].filter(m => m * 60 < maxTime).map(m => (
           <text key={m} x={toX(m * 60)} y={height - 4} textAnchor="middle" fontSize="8" fill="var(--text-muted)">{m}m</text>
         ))}
       </svg>
@@ -5309,14 +5317,13 @@ function DamageProfilePanel({ stats }: { stats: PostGameStats }) {
     <>
       <div className="dprof-bar">
         {s.parts.map(p => (
-          <div key={p.key} className="dprof-seg" style={{ width: `${(p.value / s.total) * 100}%`, background: p.color }}
-            title={`${p.label}: ${p.value.toLocaleString("en-US")} (${Math.round((p.value / s.total) * 100)}%)`} />
+          <div key={p.key} className="dprof-seg" style={{ width: `${(p.value / s.total) * 100}%`, background: p.color }} />
         ))}
       </div>
       <div className="dprof-legend">
         {s.parts.map(p => (
           <span key={p.key} className="dprof-legend-item">
-            <i style={{ background: p.color }} /> {p.label} {Math.round((p.value / s.total) * 100)}%
+            <i style={{ background: p.color }} /> {p.label} {Math.round((p.value / s.total) * 100)}% <small>{pgK(p.value)}</small>
           </span>
         ))}
       </div>
@@ -5867,9 +5874,9 @@ function PostGameView({ stats: reported, showBack, onViewPlayer, recording, onWa
 
       <DamageProfilePanel stats={stats} />
 
-      {/* Unified performance panel (vs role-elo benchmark + phase trends) */}
+      {/* Against the average of a rank */}
       {stats.game_duration_secs > 0 && local && normalizeRoleKey(local.position || "") && (
-        <PerformancePanel player={local} duration={stats.game_duration_secs} tier={compareTier} phases={local.phase_stats} />
+        <PerformancePanel player={local} duration={stats.game_duration_secs} tier={compareTier} />
       )}
 
       {stats.gold_timeline.length > 0 && (
@@ -5952,13 +5959,13 @@ function CopyForClaude({ text }: { text: () => string | null }) {
  *  trace to detect from, so the panel stays hidden there. */
 function MistakesPanel({ mistakes, onOpen }: { mistakes: Mistake[]; onOpen?: (gameTime: number) => void }) {
   if (mistakes.length === 0) return null;
-  const sorted = [...mistakes].sort((a, b) => b.severity - a.severity).slice(0, 5);
+  const worst = mistakes.reduce((a, b) => (b.severity > a.severity ? b : a));
   return (
     <section className="mst-panel" aria-label="Mistakes to review">
       <SectionLabel meta={onOpen ? "Select one to watch it" : undefined}>Mistakes to review</SectionLabel>
-      <p className="mst-takeaway">{sorted[0].takeaway}</p>
+      <p className="mst-takeaway">{worst.takeaway}</p>
       <ol className="mst-list">
-        {sorted.map((m, i) => {
+        {mistakesByTime(mistakes).map((m, i) => {
           const body = (
             <>
               <span className="mst-time">{fmtGameClock(m.time)}</span>

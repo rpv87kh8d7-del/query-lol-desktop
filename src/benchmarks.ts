@@ -4,7 +4,8 @@
 // - CS/min, vision/min, wards placed, kill participation, damage share:
 //   Fogbreak (fogbreak.eu/numbers-by-rank, CC BY 4.0), medians of 286,917
 //   games on patch 26.24, 8-21 December 2026. Master and up are one group.
-//   Wards are given per game, here divided by the rank's median game length.
+//   Wards are given per game, here divided by the rank's median game length
+//   (fogbreak.eu/numbers-by-rank/game-length, 568,826 games on 26.24).
 // - KDA, deaths (patch 26.19) and gold/min (26.17): Facecheck.gg, all regions,
 //   49-61 million player records. Averages weighted by games over the
 //   champions of the role, compiled at boostingmarket.com/blogs/lol-kda-by-rank
@@ -92,6 +93,13 @@ export function benchmark(tier: Tier, role: RoleKey | null): Benchmark {
     [s, role ? of(role, s) : ROLES.reduce((sum, r) => sum + of(r, s), 0) / ROLES.length],
   )) as unknown as Benchmark;
 }
+
+/** Median game length in minutes, per tier. */
+const GAME_MINS = [30.57, 31.03, 30.88, 30.52, 29.95, 29.5, 28.72, 27.4, 27.4, 27.4];
+
+/** Deaths in ten minutes, so a long game is not held against the player. */
+export const deathsPer10 = (tier: Tier, role: RoleKey | null) =>
+  benchmark(tier, role).deaths / (GAME_MINS[TIERS.indexOf(tier)] / 10);
 
 /** Shown in Settings, so old numbers are noticed. */
 export const MEASURED = "August to December 2026";

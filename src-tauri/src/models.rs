@@ -108,6 +108,8 @@ pub struct AppState {
     pub recording: RecordingStatus,
     pub region: String,
     pub overlay_position: String,
+    /// macOS: the Accessibility permission for reading TAB is missing.
+    pub overlay_blocked: bool,
     /// "auto" | "D" | "F" | "off". Which key Flash goes on when we apply
     /// spells; OP.GG reports the most common order, which is not the user's.
     pub flash_key: String,
@@ -162,10 +164,11 @@ pub struct Mistake {
     pub severity: f64,
 }
 
-/// Recordings saved before 0.28.23 claim to know where a quick death happened.
+/// Recordings saved before 0.28.23 claim to know where a quick death happened,
+/// and before 0.29.2 repeat the same line under every death with gold.
 fn saved_detail<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let s = String::deserialize(d)?;
-    Ok(if s == "Walked back into the same fight" { String::new() } else { s })
+    Ok(if s == "Walked back into the same fight" || s == "Gold in your pocket does nothing in a fight" { String::new() } else { s })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,6 +321,7 @@ impl Default for AppState {
             recording: RecordingStatus::default(),
             region: "euw".to_string(),
             overlay_position: "top-left".to_string(),
+            overlay_blocked: false,
             flash_key: "auto".to_string(),
             compare_rank: "own".to_string(),
             flash_key_detected: None,

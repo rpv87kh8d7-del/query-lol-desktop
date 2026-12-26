@@ -1,6 +1,6 @@
 [package]
 name = "fogchamp"
-version = "0.29.1"
+version = "0.29.2"
 description = "Auto-configure optimal League of Legends builds"
 authors = ["you"]
 edition = "2021"
@@ -60,3 +60,5 @@ tauri-plugin-single-instance = "2"
 screencapturekit = "11"
 avassetwriter = "0.13"
 libc = "0.2"
+# Same as Tauri's own, so it is compiled once.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSWindow"] }

@@ -4,9 +4,11 @@
 
 > **Fork** of [ishtartec/query-lol-desktop](https://github.com/ishtartec/query-lol-desktop) (QueryLoL, forked from v0.28.0; MIT). Called FogChamp since 0.29.0. The changes are listed first; the rest of this README describes the app as a whole.
 
+<img src="screenshots/post-game.png" width="760" alt="The post-game summary: score and objectives, four score cards against the lane opponent, scoreboard, mistakes, damage and the gold graph">
+
 ## Changes in this fork
 
-Current version: **0.29.1**. The largest changes come first; see [Version history](#version-history) for what came when.
+Current version: **0.29.2**. The largest changes come first; see [Version history](#version-history) for what came when.
 
 ### New features
 
@@ -49,6 +51,7 @@ Current version: **0.29.1**. The largest changes come first; see [Version histor
 
 | Version | Changes |
 |---|---|
+| **0.29.2** | macOS: the TAB overlay should also show over fullscreen League, and Home says when the permission for it is missing, with a button to fix it. Kills and deaths grouped under the gold chart, one entry per death under mistakes, best stretch and deaths per 10 minutes in Copy for Claude |
 | **0.29.1** | LP graph on the home screen, with a band for each division |
 | **0.29.0** | New name and logo: FogChamp. Settings, notes and recordings are moved over at the first start; item sets are named `Ahri (FogChamp) · …`, rune pages `Fog: Ahri` |
 | **0.28.27** | LP won or lost at the top of the post-game screen; match history and LP are updated after pressing Back early |
@@ -219,7 +222,7 @@ Built with **Tauri** (Rust) + **React** (TypeScript). Lightweight (about 4 MB to
 
 1. Download [`scripts/build-mac.sh`](scripts/build-mac.sh) and run `bash ~/Downloads/build-mac.sh` in Terminal. It builds the app from the newest code; everything it downloads stays in `~/FogChamp-build`
 2. Drag FogChamp from the window that opens into Applications
-3. Allow FogChamp under System Settings → Privacy & Security: **Accessibility** for the TAB overlay, and **Screen Recording** if you turn on *Record games*. Then restart the app
+3. Allow FogChamp under System Settings → Privacy & Security: **Accessibility** for the TAB overlay (*Allow TAB* on the home screen opens it, also after an update), and **Screen Recording** if you turn on *Record games*, followed by a restart of the app. While a game is running FogChamp has no Dock icon; macOS needs that for an overlay over a fullscreen game
 
 ### In-Game Overlay
 

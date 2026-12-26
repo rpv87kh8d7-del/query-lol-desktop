@@ -3,7 +3,8 @@
 // from here. The app works out every comparison and the AI only explains them.
 // Other players appear by champion and role, never by name.
 
-import { MEASURED, benchmark, type Tier } from "./benchmarks";
+import { MEASURED, benchmark, deathsPer10, type Tier } from "./benchmarks";
+import { mistakesByTime } from "./habits";
 import { PG_CAT_ORDER, normalizeRoleKey, type PgCat, type PlayerScore, type RoleKey } from "./postgameScore";
 import type { PostGameStats } from "./App";
 import type { Mistake } from "./recordings";
@@ -54,13 +55,26 @@ function goldLines(stats: PostGameStats): string[] {
   }
   at.push(`end ${lead(last.gold_diff)}`);
   const out = [`- My team's gold lead: ${at.join(", ")}`];
-  // The worst stretch of up to three minutes.
-  let worst = { drop: 0, from: 0, to: 0 };
-  for (const a of line) for (const b of line) {
-    const span = b.game_time - a.game_time;
-    if (span > 0 && span <= 190 && a.gold_diff - b.gold_diff > worst.drop) worst = { drop: a.gold_diff - b.gold_diff, from: a.game_time, to: b.game_time };
+  // Five minutes apart, the points above miss the peaks.
+  const most = line.reduce((a, b) => (b.gold_diff > a.gold_diff ? b : a));
+  const least = line.reduce((a, b) => (b.gold_diff < a.gold_diff ? b : a));
+  const peaks = [
+    ...(most.gold_diff >= 500 ? [`furthest ${lead(most.gold_diff)} at ${clock(most.game_time)}`] : []),
+    ...(least.gold_diff <= -500 ? [`furthest ${lead(least.gold_diff)} at ${clock(least.game_time)}`] : []),
+  ];
+  if (peaks.length) out.push(`- Peaks: ${peaks.join(", ")}`);
+  // The best and worst stretch of up to three minutes.
+  const stretch = (sign: 1 | -1) => {
+    let s = { gold: 0, from: 0, to: 0 };
+    for (const a of line) for (const b of line) {
+      const span = b.game_time - a.game_time, gold = sign * (b.gold_diff - a.gold_diff);
+      if (span > 0 && span <= 190 && gold > s.gold) s = { gold, from: a.game_time, to: b.game_time };
+    }
+    return s;
+  };
+  for (const [name, s, side] of [["Best", stretch(1), "my team"], ["Worst", stretch(-1), "the enemy"]] as const) {
+    if (s.gold >= 1000) out.push(`- ${name} stretch for my team: ${clock(s.from)} to ${clock(s.to)}, the lead moved ${Math.round(s.gold / 100) * 100} gold towards ${side}`);
   }
-  if (worst.drop >= 1000) out.push(`- Worst stretch for my team: ${clock(worst.from)} to ${clock(worst.to)}, the lead moved ${Math.round(worst.drop / 100) * 100} gold towards the enemy`);
   return out;
 }
 
@@ -124,7 +138,7 @@ export function matchPrompt({ stats, opponent, scores, mistakes, tier, goal, cha
     }
   }
   section("My numbers", [
-    `- KDA: ${me.kills}/${me.deaths}/${me.assists}${avg ? ` (${rankName} average ${avg.deaths.toFixed(1)} deaths per game)` : ""}`,
+    `- KDA: ${me.kills}/${me.deaths}/${me.assists}; deaths per 10 minutes: ${(me.deaths / mins * 10).toFixed(1)}${avg ? ` (${rankName} average ${deathsPer10(tier, role).toFixed(1)})` : ""}`,
     `- CS: ${me.cs}, ${cs.toFixed(1)} per minute${versus(cs, avg?.cs_min, 1, "", "CS")}`,
     `- Gold: ${me.gold_earned}, ${Math.round(gold)} per minute${versus(gold, avg?.gold_min, 0, "")}`,
     `- Kill participation: ${pct(me.kill_participation)}${averageShare(avg?.kp)}`,
@@ -169,7 +183,7 @@ export function matchPrompt({ stats, opponent, scores, mistakes, tier, goal, cha
     ...goldLines(stats),
   ]);
 
-  section("Mistakes the app found", [...mistakes].sort((a, b) => b.severity - a.severity).slice(0, 5)
+  section("Mistakes the app found", mistakesByTime(mistakes)
     .map(m => `- ${clock(m.time)}: ${m.title}${m.detail ? `. ${m.detail}` : ""}`));
 
   const score = scores.get(me);

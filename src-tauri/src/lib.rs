@@ -12,6 +12,8 @@ mod recorder;
 mod tts;
 #[cfg(target_os = "windows")]
 mod overlay_windows;
+#[cfg(target_os = "macos")]
+mod overlay_macos;
 #[cfg(target_os = "windows")]
 mod tray;
 
@@ -2213,7 +2215,12 @@ fn show_overlay(app_handle: &tauri::AppHandle, visible: bool) {
     if let Ok(hwnd) = window.hwnd() {
         overlay_windows::set_visible(hwnd, visible);
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        overlay_macos::set_visible(app_handle, visible);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let _ = if visible { window.show() } else { window.hide() };
 }
 
@@ -2235,23 +2242,50 @@ async fn game_in_front() -> bool {
     true
 }
 
-/// Shows the overlay in game: all of it while TAB is held, otherwise only CS
-/// and gold per minute (`live_stats`).
-async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
-    use device_query::{DeviceQuery, DeviceState, Keycode};
-
-    // Fails without Accessibility permission on macOS. What does not need
-    // the keyboard still works then.
-    let device_state = match std::panic::catch_unwind(DeviceState::new) {
+/// What tells whether TAB is held. On macOS None without the Accessibility
+/// permission; the first call then makes macOS ask for it.
+fn keyboard() -> Option<device_query::DeviceState> {
+    match std::panic::catch_unwind(device_query::DeviceState::new) {
         Ok(ds) => {
             log::info!("Overlay keyboard listener active");
             Some(ds)
         }
         Err(_) => {
-            log::warn!("TAB overlay disabled: could not access keyboard. On macOS, grant Accessibility permission in System Settings > Privacy & Security > Accessibility, then restart the app.");
+            log::warn!("TAB overlay disabled: no Accessibility permission");
             None
         }
-    };
+    }
+}
+
+/// "Allow TAB" on the home screen (macOS). Clears what macOS has saved for the
+/// app first: a permission given to an earlier build looks on in System Settings
+/// but does nothing, and is not asked for again.
+#[tauri::command]
+async fn allow_overlay_keys(app_handle: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if !overlay_macos::keyboard_allowed() {
+        let reset = tokio::process::Command::new("tccutil").args(["reset", "Accessibility", DATA_FOLDER]).output().await;
+        log::info!("Accessibility reset: {:?}", reset.map(|o| o.status));
+        let _ = keyboard(); // puts the app on the list again
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app_handle
+        .opener()
+        .open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility", None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// Shows the overlay in game: all of it while TAB is held, otherwise only CS
+/// and gold per minute (`live_stats`).
+async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
+    use device_query::{DeviceQuery, Keycode};
+
+    // What does not need the keyboard works without it.
+    #[allow(unused_mut)]
+    let mut device_state = keyboard();
+    #[cfg(target_os = "macos")]
+    let (mut asked, mut playing_now, mut full_since, mut logged) =
+        (None::<std::time::Instant>, false, None::<std::time::Instant>, false);
     if let Some(window) = app_handle.get_webview_window("overlay") {
         let _ = window.set_ignore_cursor_events(true);
     }
@@ -2265,6 +2299,23 @@ async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
+        // The permission can come and go while the app runs.
+        #[cfg(target_os = "macos")]
+        if asked.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2)) {
+            asked = Some(std::time::Instant::now());
+            let allowed = overlay_macos::keyboard_allowed();
+            if !allowed {
+                device_state = None;
+            } else if device_state.is_none() {
+                device_state = keyboard();
+            }
+            let mut s = state.lock().await;
+            if s.overlay_blocked == allowed {
+                s.overlay_blocked = !allowed;
+                let _ = app_handle.emit("app-state-changed", s.clone());
+            }
+        }
+
         // The TAB overlay and the small box are turned on and off apart.
         let (tabbed, stats) = {
             let s = state.lock().await;
@@ -2273,6 +2324,12 @@ async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
             (in_game && s.overlay_position != "off", in_game && s.live_stats && playing)
         };
         let on = tabbed || stats;
+        #[cfg(target_os = "macos")]
+        if on != playing_now {
+            playing_now = on;
+            logged = false;
+            overlay_macos::game(&app_handle, on);
+        }
         if on && (stats || cfg!(target_os = "windows")) && front_checked.is_none_or(|t| t.elapsed() >= front_every) {
             front = game_in_front().await;
             front_checked = Some(std::time::Instant::now());
@@ -2301,6 +2358,16 @@ async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
             show_overlay(&app_handle, want.is_some());
         }
         shown = want;
+
+        // Once a game, when it has been up long enough to be drawn.
+        #[cfg(target_os = "macos")]
+        if !logged {
+            full_since = want.and(full_since.or_else(|| Some(std::time::Instant::now())));
+            if full_since.is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(600)) {
+                logged = true;
+                overlay_macos::log_on_screen(&app_handle);
+            }
+        }
     }
 }
 
@@ -2411,6 +2478,7 @@ pub fn run() {
             back_to_lobby,
             swap_aram_bench,
             set_overlay_position,
+            allow_overlay_keys,
             fit_overlay,
             set_overlay_style,
             set_team_items,

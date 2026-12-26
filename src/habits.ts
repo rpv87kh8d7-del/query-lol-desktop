@@ -96,3 +96,19 @@ export function topHabit(games: GameMistakes[]): Habit | null {
   }
   return best;
 }
+
+/** The worst five mistakes as shown after a game: one entry for each death,
+ *  in the order they happened. */
+export function mistakesByTime(mistakes: Mistake[]): { time: number; title: string; detail: string }[] {
+  const worst = [...mistakes].sort((a, b) => b.severity - a.severity).slice(0, 5);
+  const out: { time: number; title: string; detail: string }[] = [];
+  for (const m of [...worst].sort((a, b) => a.time - b.time)) {
+    const same = out.find(o => Math.abs(o.time - m.time) < 1);
+    if (!same) { out.push({ time: m.time, title: m.title, detail: m.detail }); continue; }
+    // "Died again 7s after respawning, with 1,901 gold unspent"
+    const [head, tail] = m.kind === "unspent_gold" ? [same.title, m.title] : [m.title, same.title];
+    same.title = `${head}, ${tail.replace(/^Died /, "").replace(/^First/, "first")}`;
+    same.detail = [same.detail, m.detail].filter(Boolean).join(". ");
+  }
+  return out;
+}
